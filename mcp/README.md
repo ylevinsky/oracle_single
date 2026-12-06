@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Two hundred seventy-two contracts dispatch
+arguments against the source JSON Schemas. Two hundred seventy-four contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -112,6 +112,10 @@ environment credentials or a bounded local token file; returned page text is bou
 `list_organization_ec2_instances` lists bounded EC2 instance metadata for one explicitly
 configured project alias/profile and Region; optional state, Name substring, and instance ID
 filters narrow the result, and the response omits user data, credentials, and raw CLI errors.
+`check_aws_cost` reads Cost Explorer totals for one configured project alias or all configured
+aliases, for an explicit ISO date range of at most 400 days; it returns only the requested metric
+amount and unit for each period. `get_aws_support_case_communications` resolves a case display ID
+when needed and reads one bounded page of messages and attachment metadata without sending replies.
 `list_aws_account_regions` reads the selected AWS account's Region opt-in state through the AWS
 CLI; configure project alias-to-profile mappings with `POSTGRES_COMMON_AWS_PROJECTS_JSON` or pass
 an explicit profile, and set its region through the profile or standard AWS region environment.

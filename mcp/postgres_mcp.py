@@ -75,6 +75,8 @@ _CORE_TOOLS = {
     "confluence_read_page",
     "list_aws_account_regions",
     "list_organization_ec2_instances",
+    "check_aws_cost",
+    "get_aws_support_case_communications",
     "describe_rds_instances",
     "get_rds_endpoint",
     "describe_elasticache_endpoints",
@@ -554,11 +556,16 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from confluence_tools import confluence_read_page
 
         return confluence_read_page(args)
-    if spec.name in {"list_aws_account_regions", "list_organization_ec2_instances"}:
-        from aws_account_tools import list_aws_account_regions, list_organization_ec2_instances
+    if spec.name in {"list_aws_account_regions", "list_organization_ec2_instances", "check_aws_cost",
+                     "get_aws_support_case_communications"}:
+        from aws_account_tools import (check_aws_cost, list_aws_account_regions,
+                                       get_aws_support_case_communications,
+                                       list_organization_ec2_instances)
 
         return {"list_aws_account_regions": list_aws_account_regions,
-                "list_organization_ec2_instances": list_organization_ec2_instances}[spec.name](args)
+                "list_organization_ec2_instances": list_organization_ec2_instances,
+                "check_aws_cost": check_aws_cost,
+                "get_aws_support_case_communications": get_aws_support_case_communications}[spec.name](args)
     if spec.name in {"describe_rds_instances", "get_rds_endpoint", "describe_elasticache_endpoints",
                      "rds_postgresql_log_auth_failures"}:
         from aws_account_tools import (describe_elasticache_endpoints, describe_rds_instances,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import configparser
+from datetime import date, datetime
 import json
 import os
 import re
@@ -260,6 +261,170 @@ def list_organization_ec2_instances(args: dict[str, Any]) -> dict[str, Any]:
     instances.sort(key=lambda row: str(row.get("InstanceId") or ""))
     return {"available": True, "project_name": project_name, "profile": profile, "region": region,
             "account_id": account_id, "instance_count": len(instances), "instances": instances}
+
+
+def check_aws_cost(args: dict[str, Any]) -> dict[str, Any]:
+    """Return bounded Cost Explorer totals for one or more configured projects."""
+    project_name = str(args.get("project_name") or "")
+    if project_name != "all" and project_name not in _PROJECT_ALIASES:
+        raise ValueError("project_name must be a documented project alias or all")
+    start = str(args.get("start") or "").strip()
+    end = str(args.get("end") or "").strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", start) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", end):
+        return {"available": False, "project_name": project_name,
+                "reason": "Provide start and end as ISO dates (end is exclusive)"}
+    try:
+        start_day = date.fromisoformat(start)
+        end_day = date.fromisoformat(end)
+    except ValueError:
+        return {"available": False, "project_name": project_name,
+                "reason": "Provide start and end as ISO dates (end is exclusive)"}
+    if end_day <= start_day or (end_day - start_day).days > 400:
+        raise ValueError("date range must be positive and no longer than 400 days")
+    granularity = str(args.get("granularity") or "MONTHLY").upper()
+    if granularity not in {"DAILY", "MONTHLY", "HOURLY"}:
+        raise ValueError("granularity must be DAILY, MONTHLY, or HOURLY")
+    metric = str(args.get("metric") or "UnblendedCost")
+    allowed_metrics = {"AmortizedCost", "BlendedCost", "NetAmortizedCost", "NetUnblendedCost",
+                       "NormalizedUsageAmount", "UnblendedCost", "UsageQuantity"}
+    if metric not in allowed_metrics:
+        raise ValueError("metric must be a supported Cost Explorer metric")
+    if not shutil.which("aws"):
+        return {"available": False, "project_name": project_name, "reason": "AWS CLI was not found"}
+    aliases = sorted(_PROJECT_ALIASES) if project_name == "all" else [project_name]
+    results = []
+    for alias in aliases:
+        profile_arg = str(args.get("profile") or "") if project_name != "all" else ""
+        profile, region, error = _resolve_project(alias, profile_arg)
+        if error:
+            results.append({"project_name": alias, "available": False, "reason": error})
+            continue
+        account_id, error, _ = _identity(shutil.which("aws") or "aws", profile, region)
+        if error:
+            results.append({"project_name": alias, "profile": profile, "region": region,
+                            "available": False, "reason": error})
+            continue
+        payload, error = _run(shutil.which("aws") or "aws", [
+            "ce", "get-cost-and-usage", "--time-period", f"Start={start},End={end}",
+            "--granularity", granularity, "--metrics", metric], profile, region, 60)
+        if error:
+            results.append({"project_name": alias, "profile": profile, "region": region,
+                            "account_id": account_id, "available": False, "reason": error})
+            continue
+        periods = payload.get("ResultsByTime")
+        if not isinstance(periods, list):
+            results.append({"project_name": alias, "profile": profile, "region": region,
+                            "account_id": account_id, "available": False,
+                            "reason": "AWS returned an unexpected Cost Explorer response"})
+            continue
+        rows = []
+        for period in periods:
+            if not isinstance(period, dict):
+                continue
+            interval = period.get("TimePeriod")
+            total = period.get("Total")
+            value = total.get(metric) if isinstance(total, dict) else None
+            if isinstance(interval, dict) and isinstance(value, dict):
+                rows.append({"start": interval.get("Start"), "end": interval.get("End"),
+                             "amount": value.get("Amount"), "unit": value.get("Unit"),
+                             "estimated": period.get("Estimated")})
+        results.append({"project_name": alias, "profile": profile, "region": region,
+                        "account_id": account_id, "available": True, "metric": metric,
+                        "granularity": granularity, "period_count": len(rows), "periods": rows})
+    return {"available": any(item.get("available") for item in results),
+            "project_name": project_name, "start": start, "end": end, "metric": metric,
+            "granularity": granularity, "results": results}
+
+
+def get_aws_support_case_communications(args: dict[str, Any]) -> dict[str, Any]:
+    """Read one paged set of communications from an AWS Support case."""
+    case_id = str(args.get("case_id") or "").strip()
+    display_id = str(args.get("display_id") or "").strip()
+    project_name = str(args.get("project_name") or "")
+    if bool(case_id) == bool(display_id):
+        raise ValueError("provide exactly one of case_id or display_id")
+    if case_id and not re.fullmatch(r"[A-Za-z0-9-]{1,256}", case_id):
+        raise ValueError("case_id contains unsupported characters")
+    if display_id and not re.fullmatch(r"\d{1,32}", display_id):
+        raise ValueError("display_id must contain 1 to 32 digits")
+    if project_name not in _PROJECT_ALIASES:
+        return {"available": False, "reason": "Select a configured project_name alias"}
+    limit = args.get("max_results", 25)
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 10 <= limit <= 100:
+        raise ValueError("max_results must be an integer from 10 to 100")
+    next_token = str(args.get("next_token") or "")
+    if len(next_token) > 4096 or any(ord(char) < 32 for char in next_token):
+        raise ValueError("next_token is invalid or too long")
+    after_time = str(args.get("after_time") or "").strip()
+    before_time = str(args.get("before_time") or "").strip()
+    try:
+        after_dt = datetime.fromisoformat(after_time.replace("Z", "+00:00")) if after_time else None
+        before_dt = datetime.fromisoformat(before_time.replace("Z", "+00:00")) if before_time else None
+    except ValueError:
+        raise ValueError("after_time and before_time must be ISO-8601 timestamps") from None
+    if after_dt and before_dt and after_dt >= before_dt:
+        raise ValueError("after_time must be earlier than before_time")
+    profile, region, error = _resolve_project(project_name, str(args.get("profile") or ""), "us-east-1")
+    if error:
+        return {"available": False, "project_name": project_name, "reason": error}
+    aws = shutil.which("aws")
+    if not aws:
+        return {"available": False, "project_name": project_name, "profile": profile,
+                "region": region, "reason": "AWS CLI was not found"}
+    if display_id:
+        case_payload, error = _run(aws, ["support", "describe-cases", "--display-id", display_id,
+                                         "--include-resolved-cases", "--no-include-communications",
+                                         "--max-items", "2", "--no-paginate"], profile, region, 45)
+        if error:
+            return {"available": False, "project_name": project_name, "profile": profile,
+                    "region": region, "reason": error}
+        cases = case_payload.get("cases")
+        if not isinstance(cases, list):
+            return {"available": False, "project_name": project_name, "profile": profile,
+                    "region": region, "reason": "AWS returned an unexpected support case list"}
+        matched = [item for item in cases if isinstance(item, dict) and item.get("displayId") == display_id]
+        if len(matched) != 1 or not isinstance(matched[0].get("caseId"), str):
+            return {"available": False, "project_name": project_name, "profile": profile,
+                    "region": region, "display_id": display_id,
+                    "reason": "AWS did not resolve the display ID to exactly one case"}
+        case_id = matched[0]["caseId"]
+    command = ["support", "describe-communications", "--case-id", case_id,
+               "--max-results", str(limit), "--no-paginate"]
+    if after_time:
+        command.extend(["--after-time", after_time])
+    if before_time:
+        command.extend(["--before-time", before_time])
+    if next_token:
+        command.extend(["--next-token", next_token])
+    payload, error = _run(aws, command, profile, region, 60)
+    if error:
+        return {"available": False, "project_name": project_name, "profile": profile,
+                "region": region, "case_id": case_id, "reason": error}
+    source_rows = payload.get("communications")
+    if not isinstance(source_rows, list):
+        return {"available": False, "project_name": project_name, "profile": profile,
+                "region": region, "case_id": case_id,
+                "reason": "AWS returned an unexpected communications list"}
+    communications = []
+    for source in source_rows[:limit]:
+        if not isinstance(source, dict):
+            continue
+        item = {key: source[key] for key in ("communicationId", "timeCreated", "submittedBy") if key in source}
+        body = source.get("body")
+        if isinstance(body, str):
+            item["body"] = body[:20000]
+            if len(body) > 20000:
+                item["body_truncated"] = True
+        attachments = source.get("attachmentSet")
+        if isinstance(attachments, list):
+            item["attachments"] = [{key: attachment[key] for key in ("attachmentId", "fileName")
+                                    if key in attachment}
+                                   for attachment in attachments if isinstance(attachment, dict)][:20]
+        communications.append(item)
+    return {"available": True, "project_name": project_name, "profile": profile, "region": region,
+            "case_id": case_id, "display_id": display_id or None,
+            "communication_count": len(communications), "communications": communications,
+            "next_token": payload.get("nextToken")}
 
 
 def describe_rds_instances(args: dict[str, Any]) -> dict[str, Any]:

@@ -4,6 +4,8 @@ import re
 import shutil
 import subprocess
 import os
+import tempfile
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -11,6 +13,7 @@ from urllib.parse import urlsplit
 _REPO = re.compile(r"^(?:[A-Za-z0-9.-]+/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _PR_PATH = re.compile(r"^/([^/]+)/([^/]+)/pull/(\d+)(?:/.*)?/?$")
 _RUN_PATH = re.compile(r"^/([^/]+)/([^/]+)/actions/runs/(\d+)(?:/jobs/(\d+))?/?$")
+_BRANCH = re.compile(r"^[A-Za-z0-9_./-]{1,250}$")
 
 
 def _gh(args: list[str], timeout: int = 90) -> tuple[int, str]:
@@ -141,3 +144,54 @@ def get_github_actions_job_log(args: dict[str, Any]) -> dict[str, Any]:
         truncated = True
     return {"available": True, "repo": repo, "run_id": run_id, "job_id": job_id,
             "grep": grep or None, "line_count": len(lines), "truncated": truncated, "logs": logs}
+
+
+def _branch(value: str, name: str) -> str:
+    if (not _BRANCH.fullmatch(value) or value.startswith("-") or value.endswith(("/", ".", ".lock"))
+            or ".." in value or "//" in value or "@{" in value):
+        raise ValueError(f"{name} must be a valid branch name")
+    return value
+
+
+def create_pull_request(args: dict[str, Any]) -> dict[str, Any]:
+    repo = _repo(str(args["repo"]).strip())
+    head = _branch(str(args["head"]).strip(), "head")
+    base = _branch(str(args.get("base") or "").strip(), "base")
+    title = str(args["title"]).strip()
+    body = str(args.get("body") or "")
+    if not title or len(title) > 256 or any(ord(char) < 32 for char in title):
+        raise ValueError("title must be 1 to 256 printable characters")
+    if len(body) > 30000 or "\0" in body:
+        raise ValueError("body must be at most 30000 characters and contain no NUL bytes")
+    command = ["pr", "create", "--repo", repo, "--head", head, "--base", base, "--title", title]
+    if not args.get("confirm", False):
+        return {"available": True, "changed": False, "confirm_required": True,
+                "repo": repo, "head": head, "base": base, "title": title,
+                "note": "The head branch must already be pushed; this operation does not push branches."}
+    with tempfile.TemporaryDirectory(prefix="postgres_common_pr_") as directory:
+        body_file = Path(directory) / "body.md"
+        body_file.write_text(body, encoding="utf-8", newline="")
+        code, output = _gh([*command, "--body-file", str(body_file)], timeout=120)
+    if code:
+        return {"available": False, "changed": False, "exit_code": code, "reason": output, "repo": repo}
+    match = re.search(r"https://[^/\s]+/[^/\s]+/[^/\s]+/pull/\d+", output)
+    return {"available": True, "changed": True, "repo": repo, "head": head, "base": base,
+            "url": match.group(0) if match else None, "result": output[:1000] if not match else None}
+
+
+def direct_squash_merge_pr(args: dict[str, Any]) -> dict[str, Any]:
+    repo = _repo(str(args["repo"]).strip())
+    pull_number = int(args["pull_number"])
+    if pull_number < 1:
+        raise ValueError("pull_number must be positive")
+    command = ["pr", "merge", str(pull_number), "--repo", repo, "--squash", "--delete-branch"]
+    if not args.get("confirm", False):
+        return {"available": True, "changed": False, "confirm_required": True,
+                "repo": repo, "pull_number": pull_number, "merge_method": "squash",
+                "delete_remote_branch": True}
+    code, output = _gh(command, timeout=180)
+    if code:
+        return {"available": False, "changed": False, "exit_code": code, "reason": output,
+                "repo": repo, "pull_number": pull_number}
+    return {"available": True, "changed": True, "repo": repo, "pull_number": pull_number,
+            "merge_method": "squash", "delete_remote_branch": True, "result": output[:1000] or "accepted"}

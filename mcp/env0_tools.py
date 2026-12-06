@@ -623,3 +623,84 @@ def describe_env0_deployment_failure(args: dict[str,Any]) -> dict[str,Any]:
                 "logs_truncated":truncated}
     except RuntimeError as exc:
         return {"available":False,"deployment_id":deployment_id or None,"reason":str(exc)}
+
+
+def describe_env0_environment_variables(args: dict[str,Any]) -> dict[str,Any]:
+    """Read selected Env0 configuration variables while redacting sensitive values."""
+    environment_id=str(args.get("environment_id") or "").strip()
+    organization_id=str(args.get("organization_id") or "").strip()
+    supplied_url=str(args.get("url") or "").strip()
+    if supplied_url:
+        parsed=urlsplit(supplied_url)
+        if parsed.scheme!="https" or not parsed.hostname or not (parsed.hostname=="env0.com" or parsed.hostname.endswith(".env0.com")):
+            raise ValueError("url must be an Env0 HTTPS URL")
+        if not environment_id:
+            match=re.search(r"(?:^|/)environments/([A-Za-z0-9_-]{1,256})(?:/|$)",parsed.path)
+            if match:
+                environment_id=match.group(1)
+    if environment_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",environment_id):
+        raise ValueError("environment_id contains unsupported characters")
+    if organization_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",organization_id):
+        raise ValueError("organization_id contains unsupported characters")
+    name_contains=str(args.get("name_contains") or "").strip().casefold()
+    if len(name_contains)>256 or any(ord(ch)<32 for ch in name_contains):
+        raise ValueError("name_contains must be at most 256 printable characters")
+    if not environment_id and not organization_id:
+        return {"available":False,"variables":[],
+                "reason":"Provide an environment URL/ID or organization_id"}
+    base,auth=_env0_auth()
+    if not base or not auth:
+        return {"available":False,"variables":[],
+                "reason":"Set ENV0_API_KEY and ENV0_API_SECRET to use the Env0 API"}
+    environment=None
+    try:
+        if environment_id:
+            environment=_api_get(base,"/environments/"+quote(environment_id,safe=""),{},auth)
+            if isinstance(environment,dict) and isinstance(environment.get("environment"),dict):
+                environment=environment["environment"]
+            if not isinstance(environment,dict):
+                return {"available":False,"environment_id":environment_id,"variables":[],
+                        "reason":"Env0 returned an unexpected environment record"}
+            organization_id=organization_id or str(environment.get("organizationId") or "")
+            if not organization_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",organization_id):
+                return {"available":False,"environment_id":environment_id,"variables":[],
+                        "reason":"Env0 did not provide a valid organization ID for the environment"}
+        query={"organizationId":organization_id}
+        if environment_id:
+            query["environmentId"]=environment_id
+            project_id=str(environment.get("projectId") or "")
+            blueprint_id=str(environment.get("blueprintId") or environment.get("templateId") or "")
+            if project_id and re.fullmatch(r"[A-Za-z0-9_-]{1,256}",project_id):
+                query["projectId"]=project_id
+            if blueprint_id and re.fullmatch(r"[A-Za-z0-9_-]{1,256}",blueprint_id):
+                query["blueprintId"]=blueprint_id
+        raw=_api_get(base,"/configuration",query,auth)
+        if not isinstance(raw,list):
+            return {"available":False,"variables":[],"reason":"Env0 returned an unexpected configuration collection"}
+        variables=[]
+        for row in raw[:2000]:
+            if not isinstance(row,dict):
+                continue
+            name=str(row.get("name") or "")
+            if name_contains and name_contains not in name.casefold():
+                continue
+            sensitive=bool(row.get("isSensitive")) or bool(_ENV0_SECRET_KEY.search(name))
+            value="[REDACTED]" if sensitive else _safe_env0_value(row.get("value"),name)
+            raw_type=row.get("type")
+            type_name="environment" if raw_type==0 else "terraform" if raw_type==1 else "unknown"
+            variables.append({key:item for key,item in {
+                "id":row.get("id"),"name":name,"value":value,
+                "scope":row.get("scope"),"scope_id":row.get("scopeId"),
+                "type":raw_type,"type_name":type_name,"sensitive":sensitive,
+                "is_readonly":row.get("isReadonly"),"is_required":row.get("isRequired"),
+                "description":row.get("description"),"updated_at":row.get("updatedAt")}.items()
+                if item is not None})
+            if len(variables)>=1000:
+                break
+        return {"available":True,"environment_id":environment_id or None,
+                "organization_id":organization_id,"variable_count":len(variables),
+                "variables":variables,"name_contains":name_contains or None,
+                "truncated":len(raw)>2000 or len(variables)>=1000,
+                "note":"Values marked sensitive or with credential-like names are redacted."}
+    except RuntimeError as exc:
+        return {"available":False,"environment_id":environment_id or None,"variables":[],"reason":str(exc)}

@@ -46,6 +46,7 @@ _CORE_TOOLS = {
     "uv_venv_rebuild",
     "azure_flexible_server_get",
     "azure_flexible_server_restart",
+    "azure_tenant_id",
     "cursor_agent_cli",
     "search_cursor_plugin_config",
     "inspect_mcp_processes",
@@ -461,11 +462,12 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from environment_tools import uv_venv_rebuild
 
         return uv_venv_rebuild(args)
-    if spec.name in {"azure_flexible_server_get", "azure_flexible_server_restart"}:
-        from azure_tools import azure_flexible_server_get, azure_flexible_server_restart
+    if spec.name in {"azure_flexible_server_get", "azure_flexible_server_restart", "azure_tenant_id"}:
+        from azure_tools import azure_flexible_server_get, azure_flexible_server_restart, azure_tenant_id
 
         handler = {"azure_flexible_server_get": azure_flexible_server_get,
-                   "azure_flexible_server_restart": azure_flexible_server_restart}[spec.name]
+                   "azure_flexible_server_restart": azure_flexible_server_restart,
+                   "azure_tenant_id": azure_tenant_id}[spec.name]
         return handler(args)
     if spec.name in {"current_local_date", "file_text_extract", "extract_pdf_text", "local_file_copy", "local_file_create", "set_dotenv_variable", "remove_untracked_file",
                      "local_file_delete", "local_file_rename", "open_local_file"}:

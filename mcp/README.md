@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Two hundred thirty-eight contracts dispatch
+arguments against the source JSON Schemas. Two hundred thirty-nine contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -74,6 +74,8 @@ Markdown pruning previews only long notes, findings, conclusions, lessons, or de
 sections, writes them to digest-named note files, and leaves source links after confirmation.
 Azure PostgreSQL Flexible Server lookup returns selected server and replication metadata;
 restart supports a status action and requires explicit confirmation before restarting.
+Azure tenant lookup selects a supplied subscription or a subscription mapped to the requested
+environment, and returns tenant metadata without tokens.
 `uv_venv_rebuild` reports the selected project environment and can create or swap it with
 `uv`; replacement is confirmation-gated, keeps a timestamped backup, and restores it if
 creation fails. The dotenv editor preserves existing line endings and permissions, requires an explicit

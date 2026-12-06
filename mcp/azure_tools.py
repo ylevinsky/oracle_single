@@ -96,3 +96,33 @@ def azure_flexible_server_restart(args: dict[str, Any]) -> dict[str, Any]:
     return {"available": True, "action": "restart", "changed": True,
             "resource": {"subscription": args["subscription"], "resource_group": args.get("resource_group"),
                          "name": args["name"]}, "result": result}
+
+
+def azure_tenant_id(args: dict[str, Any]) -> dict[str, Any]:
+    subscription = str(args.get("subscription") or "").strip()
+    environment = str(args.get("environment") or "").strip()
+    if not subscription and environment:
+        suffix = "".join(char if char.isalnum() else "_" for char in environment).upper()
+        subscription = os.environ.get(f"POSTGRES_COMMON_AZURE_SUBSCRIPTION_{suffix}", "").strip()
+        if not subscription:
+            return {"available": False, "environment": environment,
+                    "reason": f"Set POSTGRES_COMMON_AZURE_SUBSCRIPTION_{suffix} or provide subscription"}
+    arguments = ["account", "show"]
+    if subscription:
+        if subscription.startswith("-") or any(ord(char) < 32 for char in subscription):
+            raise ValueError("subscription cannot start with '-' or contain control characters")
+        arguments.extend(["--subscription", subscription])
+    arguments.extend(["--output", "json"])
+    code, result = _run(arguments)
+    if code:
+        return {"available": False, "environment": environment or None,
+                "subscription": subscription or None, "exit_code": code, **result}
+    if not isinstance(result, dict):
+        return {"available": False, "reason": "Azure CLI returned an unexpected response"}
+    allowed = {key: result[key] for key in ("id", "name", "tenantId", "state", "environmentName") if key in result}
+    if not allowed.get("tenantId"):
+        return {"available": False, "reason": "Azure CLI response did not include tenantId"}
+    return {"available": True, "environment": environment or None,
+            "subscription": allowed.get("id"), "tenant_id": allowed.get("tenantId"),
+            "subscription_name": allowed.get("name"), "state": allowed.get("state"),
+            "cloud": allowed.get("environmentName")}

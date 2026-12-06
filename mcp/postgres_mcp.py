@@ -69,6 +69,7 @@ _CORE_TOOLS = {
     "reply_to_review_thread",
     "resolve_review_thread",
     "probe_https_trust",
+    "git_linearize_branch_onto_base",
     "cursor_agent_cli",
     "search_cursor_plugin_config",
     "inspect_mcp_processes",
@@ -529,6 +530,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         return {"list_review_threads":list_review_threads,
                 "reply_to_review_thread":reply_to_review_thread,
                 "resolve_review_thread":resolve_review_thread}[spec.name](args)
+    if spec.name == "git_linearize_branch_onto_base":
+        from git_tools import git_linearize_branch_onto_base
+
+        return git_linearize_branch_onto_base(args)
     if spec.name == "probe_https_trust":
         from network_tools import probe_https_trust
 

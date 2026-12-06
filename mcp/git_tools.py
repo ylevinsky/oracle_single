@@ -3,6 +3,7 @@ from __future__ import annotations
 import subprocess
 import re
 import os
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -187,3 +188,75 @@ def git_review_diff(args: dict[str,Any]) -> dict[str,Any]:
     return {"repository":str(root),"source":source,"files":selected,"file_count":len(files),
             "files_truncated":files_truncated,"stat_only":bool(args.get("stat_only",False)),
             "diff":displayed,"bytes_returned":len(output[:max_bytes]),"output_truncated":truncated}
+
+
+def git_linearize_branch_onto_base(args: dict[str,Any]) -> dict[str,Any]:
+    requested=Path(str(args["cwd"])).expanduser()
+    if not requested.is_absolute() or not requested.is_dir():
+        raise ValueError("cwd must be an absolute path to an existing directory")
+    root=Path(_run_git(requested,"rev-parse","--show-toplevel").decode("utf-8",errors="replace").strip()).resolve()
+    current=_run_git(root,"branch","--show-current").decode("utf-8",errors="replace").strip()
+    if not current:
+        raise ValueError("refusing to linearize from a detached HEAD")
+    branch=str(args.get("branch") or current).strip()
+    if branch.startswith("-") or any(char in branch for char in "\0\r\n"):
+        raise ValueError("branch must be a valid local branch name")
+    checked=_git_result(root,"check-ref-format","--branch",branch)
+    if checked.returncode:
+        raise ValueError("branch must be a valid local branch name")
+    if branch!=current:
+        raise ValueError("branch must be the currently checked out branch")
+    base_text=str(args.get("base_ref") or "").strip()
+    if not base_text:
+        raise ValueError("base_ref is required to identify the history boundary")
+    base=_revision(base_text,root)
+    head=_revision("HEAD",root)
+    status=_run_git(root,"status","--porcelain","-z","--untracked-files=all",timeout=30)
+    if status:
+        raise ValueError("refusing to rewrite a branch with staged, unstaged, or untracked changes")
+    ancestry=_git_result(root,"merge-base","--is-ancestor",base,head)
+    if ancestry.returncode==1:
+        raise ValueError("base_ref must be an ancestor of the branch head")
+    if ancestry.returncode:
+        raise ValueError("Git could not verify the base_ref ancestry")
+    count_text=_run_git(root,"rev-list","--count",f"{base}..{head}").decode("ascii",errors="replace").strip()
+    commit_count=int(count_text or "0")
+    if commit_count==0:
+        return {"repository":str(root),"branch":branch,"base":base,"original_head":head,
+                "commit_count":0,"changed":False,"reason":"branch already points at base_ref"}
+    files=[item.decode("utf-8",errors="replace") for item in _run_git(root,"diff","--name-only","-z",base,head).split(b"\0") if item]
+    message=args["message"]
+    if not isinstance(message,str) or not message.strip() or len(message)>20000 or "\0" in message:
+        raise ValueError("message must contain 1 to 20000 characters and no NUL bytes")
+    dry_run=bool(args.get("dry_run",True)); confirm=bool(args.get("confirm",False))
+    if dry_run or not confirm:
+        return {"repository":str(root),"branch":branch,"base":base,"original_head":head,
+                "commit_count":commit_count,"files":files,"file_count":len(files),"changed":False,
+                "dry_run":dry_run,"confirm_required":not confirm,
+                "note":"Applying will replace the branch history with one commit and retain the old head under a backup ref."}
+
+    backup=f"refs/codex/backups/linearize/{branch}/{head[:12]}-{uuid.uuid4().hex[:12]}"
+    saved=_git_result(root,"update-ref",backup,head,timeout=20)
+    if saved.returncode:
+        raise ValueError("could not create the recovery ref; branch history was not changed")
+    reset=_git_result(root,"reset","--soft",base,timeout=60)
+    if reset.returncode:
+        return {"repository":str(root),"branch":branch,"changed":False,"backup_ref":backup,
+                "reason":"Git could not move the branch to base_ref; the recovery ref was retained"}
+    committed=_git_result(root,"commit","-m",message,timeout=120)
+    if committed.returncode:
+        restored=_git_result(root,"reset","--soft",head,timeout=60)
+        return {"repository":str(root),"branch":branch,"changed":False,"backup_ref":backup,
+                "rollback_succeeded":restored.returncode==0,
+                "reason":"Commit failed; the original head is retained under the recovery ref"}
+    new_head=_run_git(root,"rev-parse","HEAD").decode("ascii",errors="replace").strip()
+    old_tree=_run_git(root,"rev-parse",f"{head}^{{tree}}").decode("ascii",errors="replace").strip()
+    new_tree=_run_git(root,"rev-parse",f"{new_head}^{{tree}}").decode("ascii",errors="replace").strip()
+    if old_tree!=new_tree:
+        restored=_git_result(root,"reset","--soft",head,timeout=60)
+        return {"repository":str(root),"branch":branch,"changed":False,"backup_ref":backup,
+                "rollback_succeeded":restored.returncode==0,
+                "reason":"The new commit tree differed from the original; the recovery ref was retained"}
+    return {"repository":str(root),"branch":branch,"base":base,"original_head":head,
+            "commit":new_head,"commit_count_replaced":commit_count,"files":files,
+            "file_count":len(files),"backup_ref":backup,"changed":True,"dry_run":False}

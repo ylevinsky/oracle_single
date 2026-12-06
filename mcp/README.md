@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Two hundred ninety-seven contracts dispatch
+arguments against the source JSON Schemas. Two hundred ninety-nine contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -142,6 +142,8 @@ and can query visible RDS instance identifiers through a configured AWS profile,
 live comparison against a DR replica identifier.
 `inspect_local_postgres_watchdog` reads PostgreSQL watchdog LaunchAgent property lists and bounded
 launchd state on macOS, returning sanitized paths, arguments, run counts, and the last exit code.
+`inspect_airflow_internet_gates` and `inspect_airflow_postgres_gates` scan bounded local Airflow DAG
+source trees for connectivity checks and retry settings without claiming current service health.
 `check_rds_dr_replica_overrides` statically compares selected fields in paired primary and DR RDS
 records from local infrastructure data or a repository Git revision; it reports differences without
 asserting which side is correct.

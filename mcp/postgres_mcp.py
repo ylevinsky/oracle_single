@@ -112,6 +112,8 @@ _CORE_TOOLS = {
     "inspect_tcc_prompts",
     "inspect_db_pull_request",
     "inspect_local_postgres_watchdog",
+    "inspect_airflow_internet_gates",
+    "inspect_airflow_postgres_gates",
     "mem0_add",
     "mem0_search",
     "check_metric_exists",
@@ -484,6 +486,11 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from macos_watchdog_tools import inspect_local_postgres_watchdog
 
         return inspect_local_postgres_watchdog(args)
+    if spec.name in {"inspect_airflow_internet_gates", "inspect_airflow_postgres_gates"}:
+        from airflow_gate_tools import inspect_airflow_internet_gates, inspect_airflow_postgres_gates
+
+        return {"inspect_airflow_internet_gates": inspect_airflow_internet_gates,
+                "inspect_airflow_postgres_gates": inspect_airflow_postgres_gates}[spec.name](args)
     if spec.name in {"list_db_entries", "list_db_info_entries", "db_entry_schema", "check_db_info_registration", "find_db_instance_references", "check_instance_consistency", "check_rds_dr_replica_overrides"}:
         from database_registry_tools import check_db_info_registration, check_instance_consistency, check_rds_dr_replica_overrides, db_entry_schema, find_db_instance_references, list_db_entries, list_db_info_entries
 

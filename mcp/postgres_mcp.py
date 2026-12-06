@@ -79,6 +79,7 @@ _CORE_TOOLS = {
     "get_aws_support_case_communications",
     "capture_aws_rds_primary_flags",
     "get_azure_support_ticket_communications",
+    "capture_azure_flexible_primary_flags",
     "describe_rds_instances",
     "get_rds_endpoint",
     "describe_elasticache_endpoints",
@@ -574,6 +575,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from azure_tools import get_azure_support_ticket_communications
 
         return get_azure_support_ticket_communications(args)
+    if spec.name == "capture_azure_flexible_primary_flags":
+        from azure_tools import capture_azure_flexible_primary_flags
+
+        return capture_azure_flexible_primary_flags(args)
     if spec.name in {"describe_rds_instances", "get_rds_endpoint", "describe_elasticache_endpoints",
                      "rds_postgresql_log_auth_failures"}:
         from aws_account_tools import (describe_elasticache_endpoints, describe_rds_instances,

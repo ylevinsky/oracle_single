@@ -153,6 +153,95 @@ def get_azure_support_ticket_communications(args: dict[str, Any]) -> dict[str, A
             "page_token": next_link if isinstance(next_link, str) else None}
 
 
+def capture_azure_flexible_primary_flags(args: dict[str, Any]) -> dict[str, Any]:
+    """Read PostgreSQL replication flags from production Flexible Server Terraform resources."""
+    subscriptions=args.get("subscription_by_region")
+    if not isinstance(subscriptions,dict) or not subscriptions:
+        raise ValueError("subscription_by_region must map Azure Regions to subscription IDs")
+    normalized_subscriptions={}
+    for region,subscription in subscriptions.items():
+        region_text=str(region).strip().casefold(); subscription_text=str(subscription).strip()
+        if not re.fullmatch(r"[a-z0-9-]{2,64}",region_text) or not re.fullmatch(r"[0-9a-fA-F-]{36}",subscription_text):
+            raise ValueError("subscription_by_region contains an invalid Region or subscription ID")
+        normalized_subscriptions[region_text]=subscription_text
+    root_text=str(args.get("repo_path") or "").strip()
+    if not root_text: return {"available":False,"reason":"Provide repo_path to the production Terraform configuration"}
+    root=Path(root_text).expanduser()
+    if not root.exists() or root.is_symlink(): return {"available":False,"reason":"repo_path is unavailable or is a symbolic link"}
+    requested=args.get("files") or []
+    if not isinstance(requested,list) or len(requested)>200 or any(not isinstance(item,str) or not item.strip() for item in requested):
+        raise ValueError("files must contain at most 200 non-empty paths")
+    if requested:
+        candidates=[]
+        for item in requested:
+            path=Path(item).expanduser()
+            if not path.is_absolute(): path=root/path
+            try: path=path.resolve(strict=True); path.relative_to(root.resolve())
+            except (OSError,ValueError): continue
+            if path.is_file() and not path.is_symlink(): candidates.append(path)
+    elif root.is_file(): candidates=[root.resolve()]
+    else:
+        candidates=[]
+        for current,dirs,names in os.walk(root,followlinks=False):
+            dirs[:]=[name for name in dirs if name.casefold() not in {".git",".terraform","node_modules"}
+                     and not (Path(current)/name).is_symlink()]
+            for name in names:
+                path=Path(current)/name
+                if name.casefold().endswith((".tf",".tfvars")) and not path.is_symlink(): candidates.append(path)
+            if len(candidates)>=500: break
+        candidates=[path for path in candidates if any(part.casefold() in {"prod","production"}
+                    for part in path.relative_to(root).parts[:-1])]
+    from aws_account_tools import _terraform_blocks
+    resources=[]; scanned=0
+    for path in sorted(set(candidates))[:500]:
+        try:
+            if path.stat().st_size>2_000_000: continue
+            content=path.read_text(encoding="utf-8")
+        except (OSError,UnicodeError): continue
+        scanned+=1
+        for kind,label,body in _terraform_blocks(content,"resource"):
+            if kind!="azurerm_postgresql_flexible_server": continue
+            attr=lambda name: (re.search(r'(?m)^\s*'+re.escape(name)+r'\s*=\s*"([^"]+)"',body))
+            name_match=attr("name"); region_match=attr("location"); group_match=attr("resource_group_name")
+            if not name_match or not region_match or not group_match: continue
+            mode=attr("create_mode")
+            if mode and mode.group(1).casefold() in {"replica","pointintimerestore","georestore"}: continue
+            region=region_match.group(1).casefold()
+            if region.startswith(("usgov","usdod","china","germany","ussec","usnat")): continue
+            subscription=normalized_subscriptions.get(region)
+            if not subscription: continue
+            resources.append({"file":str(path),"resource":label,"server_name":name_match.group(1),
+                              "region":region,"resource_group":group_match.group(1),"subscription_id":subscription})
+    unique=[]; seen=set()
+    for item in resources:
+        key=(item["subscription_id"],item["resource_group"],item["server_name"])
+        if key not in seen: seen.add(key); unique.append(item)
+    if not unique:
+        return {"available":False,"repo_path":str(root),"files_scanned":scanned,
+                "reason":"No primary Flexible Server resources matched the supplied commercial Region subscriptions"}
+    flags_to_read={"max_worker_processes","max_wal_senders","max_replication_slots"}
+    results=[]
+    for item in unique[:100]:
+        code,result=_run(["postgres","flexible-server","parameter","list","--server-name",item["server_name"],
+                          "--resource-group",item["resource_group"],"--subscription",item["subscription_id"],"--output","json"],timeout=90)
+        if code:
+            results.append({**item,"available":False,"reason":result.get("reason","Azure CLI operation failed")
+                            if isinstance(result,dict) else "Azure CLI operation failed"}); continue
+        if not isinstance(result,list):
+            results.append({**item,"available":False,"reason":"Azure CLI returned an unexpected parameter list"}); continue
+        flags={}
+        for parameter in result:
+            if not isinstance(parameter,dict): continue
+            name=str(parameter.get("name") or parameter.get("Name") or "").rsplit("/",1)[-1]
+            if name in flags_to_read:
+                flags[name]={key:parameter.get(source) for key,source in
+                    (("value","value"),("source","source"),("default_value","defaultValue"),
+                     ("is_config_pending_restart","isConfigPendingRestart")) if source in parameter}
+        results.append({**item,"available":True,"flags":flags,"missing_flags":sorted(flags_to_read-set(flags))})
+    return {"available":any(item.get("available") for item in results),"repo_path":str(root),
+            "files_scanned":scanned,"target_count":len(unique),"results":results}
+
+
 def azure_tenant_id(args: dict[str, Any]) -> dict[str, Any]:
     subscription = str(args.get("subscription") or "").strip()
     environment = str(args.get("environment") or "").strip()

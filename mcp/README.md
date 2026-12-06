@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Two hundred seventy-seven contracts dispatch
+arguments against the source JSON Schemas. Two hundred seventy-eight contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -124,6 +124,8 @@ asserting which side is correct.
 `capture_aws_rds_primary_flags` resolves literal commercial AWS Regions and DB parameter group names
 from production Terraform resources, excludes read replicas, and reads three PostgreSQL replication
 settings through the AWS CLI.
+`capture_azure_flexible_primary_flags` reads those three settings for primary Azure Flexible Server
+resources in production Terraform files using the supplied Region-to-subscription map.
 `list_aws_account_regions` reads the selected AWS account's Region opt-in state through the AWS
 CLI; configure project alias-to-profile mappings with `POSTGRES_COMMON_AWS_PROJECTS_JSON` or pass
 an explicit profile, and set its region through the profile or standard AWS region environment.

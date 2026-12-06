@@ -70,6 +70,7 @@ _CORE_TOOLS = {
     "resolve_review_thread",
     "probe_https_trust",
     "git_linearize_branch_onto_base",
+    "list_open_prs_not_by_me",
     "cursor_agent_cli",
     "search_cursor_plugin_config",
     "inspect_mcp_processes",
@@ -513,14 +514,15 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from tofu_tools import tofu_provider_schema_probe
 
         return tofu_provider_schema_probe(args)
-    if spec.name in {"get_pull_request_diff", "get_github_actions_job_log", "create_pull_request", "direct_squash_merge_pr", "list_open_authored_prs", "post_pr_comment", "enable_pr_squash_auto_merge"}:
-        from github_cli_tools import create_pull_request, direct_squash_merge_pr, enable_pr_squash_auto_merge, get_github_actions_job_log, get_pull_request_diff, list_open_authored_prs, post_pr_comment
+    if spec.name in {"get_pull_request_diff", "get_github_actions_job_log", "create_pull_request", "direct_squash_merge_pr", "list_open_authored_prs", "post_pr_comment", "enable_pr_squash_auto_merge", "list_open_prs_not_by_me"}:
+        from github_cli_tools import create_pull_request, direct_squash_merge_pr, enable_pr_squash_auto_merge, get_github_actions_job_log, get_pull_request_diff, list_open_authored_prs, list_open_prs_not_by_me, post_pr_comment
 
         handler={"get_pull_request_diff":get_pull_request_diff,
                  "get_github_actions_job_log":get_github_actions_job_log,
                  "create_pull_request":create_pull_request,
                  "direct_squash_merge_pr":direct_squash_merge_pr,
                  "list_open_authored_prs":list_open_authored_prs,
+                 "list_open_prs_not_by_me":list_open_prs_not_by_me,
                  "post_pr_comment":post_pr_comment,
                  "enable_pr_squash_auto_merge":enable_pr_squash_auto_merge}[spec.name]
         return handler(args)

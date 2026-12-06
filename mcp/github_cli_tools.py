@@ -15,6 +15,7 @@ _REPO = re.compile(r"^(?:[A-Za-z0-9.-]+/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _PR_PATH = re.compile(r"^/([^/]+)/([^/]+)/pull/(\d+)(?:/.*)?/?$")
 _RUN_PATH = re.compile(r"^/([^/]+)/([^/]+)/actions/runs/(\d+)(?:/jobs/(\d+))?/?$")
 _BRANCH = re.compile(r"^[A-Za-z0-9_./-]{1,250}$")
+_DB_PATH = re.compile(r"(?i)(?:^|/)(?:db|database|databases|migrations?|schema|alembic|prisma|drizzle|flyway|liquibase)(?:/|$)|\.(?:sql|ddl)$")
 
 
 def _gh(args: list[str], timeout: int = 90) -> tuple[int, str]:
@@ -295,3 +296,102 @@ def enable_pr_squash_auto_merge(args: dict[str, Any]) -> dict[str, Any]:
     return {"available": True, "changed": True, "repo": repo, "pull_number": pull_number,
             "merge_method": "squash", "auto_merge_requested": True,
             "result": output[:1000] or "GitHub accepted the auto-merge request"}
+
+
+def list_open_prs_not_by_me(args: dict[str, Any]) -> dict[str, Any]:
+    limit = max(1, min(int(args.get("limit", 50)), 500))
+    repos = args.get("repos") or []
+    owner = str(args.get("owner") or "").strip()
+    if repos and owner:
+        raise ValueError("provide repos or owner, not both")
+    if repos:
+        selected = sorted({_repo(str(value).strip()) for value in repos})
+    elif owner:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", owner):
+            raise ValueError("owner must be a GitHub login or organization name")
+        code, output = _gh(["repo", "list", owner, "--json", "nameWithOwner", "--limit", "100"])
+        if code:
+            return {"available": False, "exit_code": code, "reason": output, "owner": owner}
+        try:
+            selected = [str(row["nameWithOwner"]) for row in json.loads(output)]
+        except (ValueError, TypeError, KeyError):
+            return {"available": False, "reason": "GitHub CLI returned invalid repository JSON", "owner": owner}
+    else:
+        selected = [""]
+
+    hosts = {item.split("/")[0] if len(item.split("/")) == 3 else "github.com" for item in selected}
+    logins: dict[str, str] = {}
+    for host in hosts:
+        user_command = ["api", "user"]
+        if host != "github.com":
+            user_command.extend(["--hostname", host])
+        user_command.extend(["--jq", ".login"])
+        code, output = _gh(user_command)
+        if code or not output.strip():
+            return {"available": False, "exit_code": code, "reason": output or "Could not determine authenticated GitHub user",
+                    "host": host}
+        logins[host] = output.strip().casefold()
+
+    include_drafts = bool(args.get("include_drafts", True))
+    reviewer_only = bool(args.get("requested_reviewer_only", False))
+    exclude_approved_by_me = bool(args.get("exclude_already_approved_by_me", True))
+    exclude_approved = bool(args.get("exclude_already_approved", True))
+    db_only = bool(args.get("db_only", False))
+    fields = "number,title,url,author,isDraft,reviewDecision,latestReviews,files,headRefName,baseRefName,updatedAt"
+    results: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    per_repo = max(1, min(limit, 100))
+    for repo in selected[:100]:
+        repo_parts = repo.split("/")
+        host = repo_parts[0] if len(repo_parts) == 3 else "github.com"
+        command = ["pr", "list", "--state", "open", "--limit", str(per_repo), "--json", fields]
+        if repo:
+            command.extend(["--repo", repo])
+        if reviewer_only:
+            command.extend(["--search", "review-requested:@me"])
+        code, output = _gh(command)
+        if code:
+            errors.append({"repo": repo or None, "exit_code": code, "reason": output})
+            continue
+        try:
+            rows = json.loads(output)
+            if not isinstance(rows, list):
+                raise ValueError
+        except (ValueError, TypeError):
+            errors.append({"repo": repo or None, "reason": "GitHub CLI returned invalid pull request JSON"})
+            continue
+        for row in rows:
+            author = (row.get("author") or {}).get("login")
+            if not author or str(author).casefold() == logins[host]:
+                continue
+            if not include_drafts and row.get("isDraft"):
+                continue
+            latest_reviews = row.get("latestReviews") or []
+            if exclude_approved_by_me and any(
+                str((review.get("author") or {}).get("login", "")).casefold() == logins[host]
+                and str(review.get("state", "")).upper() == "APPROVED" for review in latest_reviews
+            ):
+                continue
+            decision = str(row.get("reviewDecision") or "REVIEW_REQUIRED").upper()
+            if exclude_approved and decision == "APPROVED":
+                continue
+            changed_files = row.get("files") or []
+            file_paths = [str(item.get("path", "")) if isinstance(item, dict) else str(item)
+                          for item in changed_files]
+            if db_only and (not file_paths or not all(_DB_PATH.search(path.replace("\\", "/")) for path in file_paths)):
+                continue
+            row_repo = repo or (row.get("url", "").split("/")[3] + "/" + row.get("url", "").split("/")[4]
+                                if len(row.get("url", "").split("/")) > 4 else None)
+            results.append({"repo": row_repo, "number": row.get("number"), "title": row.get("title"),
+                            "url": row.get("url"), "author": author, "isDraft": row.get("isDraft"),
+                            "reviewDecision": row.get("reviewDecision"), "headRefName": row.get("headRefName"),
+                            "baseRefName": row.get("baseRefName"), "updatedAt": row.get("updatedAt"),
+                            "database_only_basis": "all changed paths match database naming or SQL extensions" if db_only else None})
+            if len(results) >= limit:
+                break
+        if len(results) >= limit:
+            break
+    results.sort(key=lambda item: str(item.get("updatedAt") or ""), reverse=True)
+    return {"available": not errors or bool(results), "owner": owner or None,
+            "repositories_checked": len(selected[:100]), "count": len(results), "pull_requests": results,
+            "errors": errors, "truncated": len(results) >= limit or len(selected) > 100}

@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Two hundred sixty-two contracts dispatch
+arguments against the source JSON Schemas. Two hundred sixty-three contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -94,6 +94,8 @@ Pull request creation and squash merge use the GitHub CLI and require explicit c
 creation will not push the head branch, and squash merge requests remote branch deletion.
 Authored open pull requests can be listed across selected repositories or an owner, with
 optional review-decision filters and bounded output.
+Open pull requests from other authors can be filtered by requested review, draft status,
+approval state, and a documented database-path heuristic.
 Pull request comments and squash auto-merge requests use the GitHub CLI; comment bodies
 are passed through temporary files, and enabling auto-merge requires explicit confirmation.
 Review thread listing, reply-only, and reply-then-resolve operations use the GitHub GraphQL API;

@@ -77,6 +77,7 @@ _CORE_TOOLS = {
     "list_organization_ec2_instances",
     "check_aws_cost",
     "get_aws_support_case_communications",
+    "capture_aws_rds_primary_flags",
     "get_azure_support_ticket_communications",
     "describe_rds_instances",
     "get_rds_endpoint",
@@ -559,15 +560,16 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
 
         return confluence_read_page(args)
     if spec.name in {"list_aws_account_regions", "list_organization_ec2_instances", "check_aws_cost",
-                     "get_aws_support_case_communications"}:
-        from aws_account_tools import (check_aws_cost, list_aws_account_regions,
+                     "get_aws_support_case_communications", "capture_aws_rds_primary_flags"}:
+        from aws_account_tools import (capture_aws_rds_primary_flags, check_aws_cost, list_aws_account_regions,
                                        get_aws_support_case_communications,
                                        list_organization_ec2_instances)
 
         return {"list_aws_account_regions": list_aws_account_regions,
                 "list_organization_ec2_instances": list_organization_ec2_instances,
                 "check_aws_cost": check_aws_cost,
-                "get_aws_support_case_communications": get_aws_support_case_communications}[spec.name](args)
+                "get_aws_support_case_communications": get_aws_support_case_communications,
+                "capture_aws_rds_primary_flags": capture_aws_rds_primary_flags}[spec.name](args)
     if spec.name == "get_azure_support_ticket_communications":
         from azure_tools import get_azure_support_ticket_communications
 

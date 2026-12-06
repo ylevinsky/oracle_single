@@ -427,6 +427,129 @@ def get_aws_support_case_communications(args: dict[str, Any]) -> dict[str, Any]:
             "next_token": payload.get("nextToken")}
 
 
+def _terraform_blocks(text: str, kind: str) -> list[tuple[str, str, str]]:
+    pattern = (r'resource\s+"([^"]+)"\s+"([^"]+)"\s*\{' if kind == "resource"
+               else r'provider\s+"([^"]+)"\s*\{')
+    results=[]
+    for match in re.finditer(pattern,text):
+        brace=text.find("{",match.start(),match.end())
+        depth=0; quoted=False; escaped=False; end=None
+        for index in range(brace,len(text)):
+            char=text[index]
+            if quoted:
+                if escaped: escaped=False
+                elif char=="\\": escaped=True
+                elif char=='"': quoted=False
+                continue
+            if char=='"': quoted=True
+            elif char=="{": depth+=1
+            elif char=="}":
+                depth-=1
+                if depth==0: end=index; break
+        if end is None: continue
+        label=match.group(2) if kind=="resource" else ""
+        results.append((match.group(1),label,text[brace+1:end]))
+    return results
+
+
+def capture_aws_rds_primary_flags(args: dict[str, Any]) -> dict[str, Any]:
+    """Read PostgreSQL replication flags from Terraform-referenced RDS parameter groups."""
+    root_text=str(args.get("repo_path") or "").strip()
+    if not root_text:
+        return {"available":False,"reason":"Provide repo_path to the production Terraform configuration"}
+    root=Path(root_text).expanduser()
+    if not root.exists() or root.is_symlink():
+        return {"available":False,"reason":"repo_path is unavailable or is a symbolic link"}
+    requested=args.get("files") or []
+    if not isinstance(requested,list) or len(requested)>200 or any(not isinstance(item,str) or not item.strip() for item in requested):
+        raise ValueError("files must contain at most 200 non-empty paths")
+    if requested:
+        candidates=[]
+        for item in requested:
+            source=Path(item).expanduser()
+            if not source.is_absolute(): source=root/source
+            try: source=source.resolve(strict=True); source.relative_to(root.resolve())
+            except (OSError,ValueError): continue
+            if source.is_file() and not source.is_symlink(): candidates.append(source)
+    elif root.is_file():
+        candidates=[root.resolve()]
+    else:
+        candidates=[]
+        for current,dirs,names in os.walk(root,followlinks=False):
+            dirs[:]=[name for name in dirs if name.casefold() not in {".git",".terraform","node_modules"}
+                     and not (Path(current)/name).is_symlink()]
+            for name in names:
+                path=Path(current)/name
+                low=name.casefold()
+                if (low.endswith((".tf",".tfvars")) or low.endswith((".tfvars.json",".tf.json"))) and not path.is_symlink():
+                    candidates.append(path)
+            if len(candidates)>=500: break
+    candidates=sorted(set(candidates))[:500]
+    texts=[]; parse_errors=[]
+    for path in candidates:
+        try:
+            if path.stat().st_size>2_000_000: continue
+            texts.append((path,path.read_text(encoding="utf-8")))
+        except (OSError,UnicodeError) as exc:
+            if len(parse_errors)<50: parse_errors.append({"file":str(path),"error_type":type(exc).__name__})
+    regions={"":None}; groups={}; instances=[]
+    for path,content in texts:
+        for kind,label,body in _terraform_blocks(content,"provider"):
+            if kind!="aws": continue
+            alias=re.search(r'(?m)^\s*alias\s*=\s*"([^"]+)"',body)
+            region_match=re.search(r'(?m)^\s*region\s*=\s*"([a-z0-9-]+)"',body)
+            if region_match:
+                regions[alias.group(1) if alias else ""]=region_match.group(1)
+        for kind,label,body in _terraform_blocks(content,"resource"):
+            if kind=="aws_db_parameter_group":
+                name=re.search(r'(?m)^\s*name\s*=\s*"([A-Za-z0-9_.:-]{1,255})"',body)
+                if name: groups[label]=name.group(1)
+            elif kind=="aws_db_instance":
+                if re.search(r'(?m)^\s*replicate_source_db\s*=',body): continue
+                ref=re.search(r'(?m)^\s*parameter_group_name\s*=\s*(.+?)\s*(?:#.*)?$',body)
+                if not ref: continue
+                value=ref.group(1).strip().strip('"')
+                group_ref=re.search(r'aws_db_parameter_group\.([A-Za-z0-9_-]+)\.name',value)
+                group_name=groups.get(group_ref.group(1)) if group_ref else value
+                if not group_name or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,255}',group_name): continue
+                provider=re.search(r'(?m)^\s*provider\s*=\s*aws\.([A-Za-z0-9_-]+)',body)
+                region=regions.get(provider.group(1) if provider else "")
+                if region: instances.append({"file":str(path),"resource":label,"region":region,"parameter_group":group_name})
+    commercial=lambda region: not region.startswith(("cn-","us-gov-","us-iso","us-isob-","us-isof-"))
+    targets=[]; seen=set()
+    for item in instances:
+        key=(item["region"],item["parameter_group"])
+        if key not in seen and commercial(item["region"]): seen.add(key); targets.append(item)
+    if not targets:
+        return {"available":False,"repo_path":str(root),"files_scanned":len(texts),
+                "reason":"No commercial-region primary RDS parameter groups with literal Terraform regions were resolved",
+                "parse_errors":parse_errors}
+    aws=shutil.which("aws")
+    if not aws:
+        return {"available":False,"repo_path":str(root),"files_scanned":len(texts),
+                "reason":"AWS CLI was not found","targets":targets,"parse_errors":parse_errors}
+    profile=str(args.get("profile") or "default").strip()
+    if not _PROFILE_RE.fullmatch(profile): raise ValueError("profile contains unsupported characters")
+    flag_names={"max_worker_processes","max_wal_senders","max_replication_slots"}; results=[]
+    for item in targets[:100]:
+        payload,error=_run(aws,["rds","describe-db-parameters","--db-parameter-group-name",item["parameter_group"]],profile,item["region"],60)
+        if error:
+            results.append({**item,"available":False,"reason":error}); continue
+        parameters=payload.get("Parameters")
+        if not isinstance(parameters,list):
+            results.append({**item,"available":False,"reason":"AWS returned an unexpected parameter list"}); continue
+        flags={}
+        for parameter in parameters:
+            if isinstance(parameter,dict) and parameter.get("ParameterName") in flag_names:
+                flags[parameter["ParameterName"]]={key:parameter.get(key) for key in
+                    ("ParameterValue","Source","ApplyType","ApplyMethod") if key in parameter}
+        results.append({**item,"available":True,"flags":flags,
+                        "missing_flags":sorted(flag_names-set(flags))})
+    return {"available":any(item.get("available") for item in results),"repo_path":str(root),
+            "profile":profile,"files_scanned":len(texts),"target_count":len(targets),
+            "results":results,"parse_errors":parse_errors}
+
+
 def describe_rds_instances(args: dict[str, Any]) -> dict[str, Any]:
     project_name = str(args["project_name"])
     profile, region, error = _resolve_project(project_name, region_arg=str(args["region"]))

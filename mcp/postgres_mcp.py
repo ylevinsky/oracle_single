@@ -97,6 +97,7 @@ _CORE_TOOLS = {
     "search_cursor_plugin_config",
     "enforce_cursor_permissions",
     "env0_my_running_deployments",
+    "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
     "kill_postgres_mcp",
@@ -444,6 +445,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from env0_tools import env0_my_running_deployments
 
         return env0_my_running_deployments(args)
+    if spec.name == "get_env0_deployment_actor":
+        from env0_tools import get_env0_deployment_actor
+
+        return get_env0_deployment_actor(args)
     if spec.name == "fix_brew_path_shadow":
         from brew_tools import fix_brew_path_shadow
 

@@ -166,3 +166,95 @@ def env0_my_running_deployments(args: dict[str,Any]) -> dict[str,Any]:
     return {"available":True,"organization_id":organization or None,"environment_count":len(envs),
             "deployment_count":len(deployments),"deployments":deployments,
             "truncated":len(envs)>=max_envs or len(deployments)>=max_envs*max_per_env}
+
+
+def get_env0_deployment_actor(args: dict[str,Any]) -> dict[str,Any]:
+    """Return the initiator on an Env0 deployment, consulting audit events if requested."""
+    deployment_id=str(args.get("deployment_id") or "").strip()
+    supplied_url=str(args.get("url") or "").strip()
+    if supplied_url:
+        parsed=urlsplit(supplied_url)
+        if parsed.scheme!="https" or not parsed.hostname or not (
+                parsed.hostname=="env0.com" or parsed.hostname.endswith(".env0.com")):
+            raise ValueError("url must be an Env0 HTTPS URL")
+        if not deployment_id:
+            match=re.search(r"(?:^|/)deployments/([A-Za-z0-9_-]{8,128})(?:/|$)",parsed.path)
+            if not match:
+                match=re.search(r"/([A-Za-z0-9_-]{8,128})/?$",parsed.path)
+            if match:
+                deployment_id=match.group(1)
+    if not deployment_id or not re.fullmatch(r"[A-Za-z0-9_-]{8,128}",deployment_id):
+        raise ValueError("provide deployment_id or a URL containing a deployment ID")
+    organization=str(args.get("organization_id") or os.environ.get("ENV0_ORGANIZATION_ID","")).strip()
+    if len(organization)>256 or any(ord(ch)<32 for ch in organization):
+        raise ValueError("organization_id must be at most 256 printable characters")
+    api_key=os.environ.get("ENV0_API_KEY","").strip()
+    api_secret=os.environ.get("ENV0_API_SECRET","").strip()
+    if not api_key or not api_secret:
+        return {"available":False,"deployment_id":deployment_id,
+                "reason":"Set ENV0_API_KEY and ENV0_API_SECRET to use the Env0 API"}
+    base=os.environ.get("ENV0_API_ENDPOINT","https://api.env0.com").strip().rstrip("/")
+    parsed_base=urlsplit(base)
+    if parsed_base.scheme!="https" or not parsed_base.hostname or parsed_base.username or parsed_base.password or parsed_base.query or parsed_base.fragment:
+        raise ValueError("ENV0_API_ENDPOINT must be an HTTPS origin or base path without credentials or query")
+    auth=base64.b64encode(f"{api_key}:{api_secret}".encode("utf-8")).decode("ascii")
+    try:
+        deployment=_api_get(base,"/environments/deployments/"+quote(deployment_id,safe=""),{},auth)
+    except RuntimeError as exc:
+        return {"available":False,"deployment_id":deployment_id,"reason":str(exc)}
+    if isinstance(deployment,dict) and isinstance(deployment.get("deployment"),dict):
+        deployment=deployment["deployment"]
+    if not isinstance(deployment,dict):
+        return {"available":False,"deployment_id":deployment_id,"reason":"Env0 returned an unexpected deployment record"}
+    actor_obj=deployment.get("startedByUser")
+    if not isinstance(actor_obj,dict):
+        actor_obj={}
+    actor={key:value for key,value in {
+        "user_id":actor_obj.get("user_id") or deployment.get("deployerUserId") or deployment.get("startedBy"),
+        "email":actor_obj.get("email") or deployment.get("deployerEmail"),
+        "name":actor_obj.get("name") or deployment.get("deployerName")}.items()
+        if isinstance(value,str) and value.strip()}
+    result={"available":True,"deployment_id":deployment_id,
+            "actor":actor or None,"actor_source":"deployment" if actor else None,
+            "status":deployment.get("status"),"type":deployment.get("type"),
+            "environment_id":deployment.get("environmentId"),
+            "environment_name":deployment.get("environmentName"),
+            "project_id":deployment.get("projectId"),"organization_id":deployment.get("organizationId")}
+    if not args.get("include_audit",False) or actor:
+        return result
+    organization=organization or str(deployment.get("organizationId") or "")
+    if not organization:
+        result["audit_reason"]="Set organization_id to search Env0 audit events"
+        return result
+    query={"organizationId":organization,"limit":"1000"}
+    created=str(deployment.get("createdAt") or deployment.get("queuedAt") or "")
+    finished=str(deployment.get("updatedAt") or deployment.get("finishedAt") or "")
+    if created and finished:
+        query.update({"from":created,"to":finished})
+    try:
+        audit=_api_get(base,"/audit/events",query,auth)
+        events=_rows(audit,"events")
+        for event in events:
+            payload=event.get("payload")
+            if deployment_id not in json.dumps(payload,ensure_ascii=False,default=str):
+                continue
+            action=str(event.get("actionName") or "").casefold()
+            if "deploy" not in action:
+                continue
+            event_actor=event.get("actor")
+            if isinstance(event_actor,dict):
+                found={key:value for key,value in {
+                    "user_id":event_actor.get("user_id") or event.get("actorId"),
+                    "email":event_actor.get("email"),"name":event_actor.get("name")}.items()
+                    if isinstance(value,str) and value.strip()}
+                if found:
+                    result.update({"actor":found,"actor_source":"audit_event",
+                                   "audit_action":event.get("actionName"),"audit_timestamp":event.get("timestamp")})
+                    break
+        result["audit_checked"]=True
+        if not result.get("actor"):
+            result["audit_reason"]="No matching deployment actor was found in the returned audit events"
+    except RuntimeError as exc:
+        result["audit_checked"]=False
+        result["audit_reason"]=str(exc)
+    return result

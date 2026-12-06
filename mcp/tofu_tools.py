@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -163,3 +164,137 @@ def tofu_stack_workspaces(args: dict[str, Any]) -> dict[str, Any]:
             "requested_workspace_exists": args.get("workspace") in workspaces if args.get("workspace") else None,
             "workspaces": workspaces,
             "current_workspace": current, "workspace_count": len(workspaces)}
+
+
+def _action_kind(actions: list[str]) -> str:
+    if "create" in actions and "delete" in actions:
+        return "replace"
+    if len(actions) == 1:
+        return actions[0]
+    if not actions:
+        return "unknown"
+    return "+".join(actions)
+
+
+def _plan_summary(data: Any, source: str) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise ValueError("plan JSON must contain an object")
+    resource_changes=[]
+    counts: dict[str,int]={}
+    for item in data.get("resource_changes") or []:
+        if not isinstance(item,dict):
+            continue
+        actions=item.get("change",{}).get("actions",[]) if isinstance(item.get("change"),dict) else []
+        kind=_action_kind(actions if isinstance(actions,list) else [])
+        counts[kind]=counts.get(kind,0)+1
+        resource_changes.append({key:item[key] for key in ("address","type","mode","provider_name","previous_address") if key in item} |
+                                {"actions":actions,"action_kind":kind})
+    drift=[]
+    drift_counts:dict[str,int]={}
+    for item in data.get("resource_drift") or []:
+        if not isinstance(item,dict):
+            continue
+        actions=item.get("change",{}).get("actions",[]) if isinstance(item.get("change"),dict) else []
+        kind=_action_kind(actions if isinstance(actions,list) else [])
+        drift_counts[kind]=drift_counts.get(kind,0)+1
+        drift.append({key:item[key] for key in ("address","type","mode","provider_name") if key in item} |
+                     {"actions":actions,"action_kind":kind})
+    outputs=[]
+    for name,change in (data.get("output_changes") or {}).items():
+        actions=change.get("actions",[]) if isinstance(change,dict) else []
+        outputs.append({"name":str(name),"actions":actions,"action_kind":_action_kind(actions)})
+    checks=data.get("checks") or []
+    check_counts:dict[str,int]={}
+    for check in checks:
+        if not isinstance(check,dict):
+            continue
+        status=str(check.get("status","unknown"))
+        check_counts[status]=check_counts.get(status,0)+1
+    return {"available":True,"source":source,"format_version":data.get("format_version"),
+            "terraform_version":data.get("terraform_version"),"errored":bool(data.get("errored",False)),
+            "applyable":data.get("applyable"),"complete":data.get("complete"),
+            "resource_change_counts":counts,"resource_changes":resource_changes,
+            "drift_counts":drift_counts,"resource_drift":drift,
+            "output_changes":outputs,"check_counts":check_counts,
+            "note":"Planned values, prior values, sensitive values, and output values are omitted."}
+
+
+def tofu_plan_consequences(args: dict[str, Any]) -> dict[str, Any]:
+    timeout=max(30,min(int(args.get("timeout_s",7200)),7200))
+    override_caps=args.get("override_caps") or []
+    if not isinstance(override_caps,list) or any(not isinstance(item,dict) for item in override_caps):
+        raise ValueError("override_caps must be a list of objects")
+    plan_path_text=str(args.get("plan_json_path") or "").strip()
+    if plan_path_text:
+        plan_path=Path(plan_path_text).expanduser().resolve()
+        if not plan_path.is_file() or plan_path.stat().st_size>50_000_000:
+            raise ValueError("plan_json_path must be an existing JSON file no larger than 50 MB")
+        try:
+            data=json.loads(plan_path.read_text(encoding="utf-8"))
+        except (OSError,json.JSONDecodeError):
+            raise ValueError("plan_json_path is not readable JSON") from None
+        return _plan_summary(data,str(plan_path))
+    stack,repo=_stack_path(args)
+    if not any(stack.glob("*.tf")) and not any(stack.glob("*.tofu")):
+        return {"available":False,"stack_dir":str(stack),"reason":"No .tf or .tofu files found"}
+    executable=shutil.which("tofu") or shutil.which("terraform")
+    if not executable:
+        return {"available":False,"stack_dir":str(stack),"reason":"OpenTofu/Terraform CLI was not found"}
+    workspace=str(args.get("workspace") or "").strip()
+    if workspace and (workspace.startswith("-") or any(ord(char)<32 for char in workspace)):
+        raise ValueError("workspace cannot start with '-' or contain control characters")
+    var_files=args.get("var_files") or []
+    if not isinstance(var_files,list) or len(var_files)>50:
+        raise ValueError("var_files must contain at most 50 paths")
+    resolved_vars=[]
+    for item in var_files:
+        path=Path(str(item)).expanduser()
+        if not path.is_absolute(): path=stack/path
+        path=path.resolve()
+        if not path.is_file(): raise ValueError("every var_file must be an existing file")
+        resolved_vars.append(path)
+    environment=os.environ.copy()
+    environment.update({"TF_INPUT":"0","TF_IN_AUTOMATION":"1"})
+    if workspace: environment["TF_WORKSPACE"]=workspace
+    if args.get("init",False):
+        try:
+            initialized=subprocess.run(_command(executable,["init","-input=false","-no-color"]),cwd=stack,
+                                       env=environment,capture_output=True,timeout=timeout,shell=False,check=False)
+        except (OSError,subprocess.TimeoutExpired) as exc:
+            return {"available":False,"stack_dir":str(stack),"phase":"init","error_type":type(exc).__name__}
+        if initialized.returncode:
+            return {"available":False,"stack_dir":str(stack),"phase":"init","exit_code":initialized.returncode,
+                    "reason":"OpenTofu/Terraform init failed; output suppressed"}
+    with tempfile.TemporaryDirectory(prefix="postgres_common_tofu_plan_") as temp_dir:
+        binary_plan=Path(temp_dir)/"plan.out"
+        command=["plan","-input=false","-no-color","-detailed-exitcode",f"-out={binary_plan}"]
+        if not bool(args.get("compare_live",True)): command.append("-refresh=false")
+        command.extend(f"-var-file={path}" for path in resolved_vars)
+        try:
+            planned=subprocess.run(_command(executable,command),cwd=stack,env=environment,
+                                   stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=timeout,
+                                   shell=False,check=False)
+        except (OSError,subprocess.TimeoutExpired) as exc:
+            return {"available":False,"stack_dir":str(stack),"phase":"plan","error_type":type(exc).__name__}
+        if planned.returncode not in {0,2}:
+            return {"available":False,"stack_dir":str(stack),"phase":"plan","exit_code":planned.returncode,
+                    "reason":"OpenTofu/Terraform plan failed; output suppressed","live_comparison":bool(args.get("compare_live",True))}
+        try:
+            shown=subprocess.run(_command(executable,["show","-json",str(binary_plan)]),cwd=stack,env=environment,
+                                 capture_output=True,timeout=timeout,shell=False,check=False)
+        except (OSError,subprocess.TimeoutExpired) as exc:
+            return {"available":False,"stack_dir":str(stack),"phase":"show","error_type":type(exc).__name__}
+        if shown.returncode:
+            return {"available":False,"stack_dir":str(stack),"phase":"show","exit_code":shown.returncode,
+                    "reason":"Plan JSON generation failed; output suppressed"}
+        try:
+            data=json.loads(shown.stdout)
+        except (json.JSONDecodeError,UnicodeDecodeError):
+            return {"available":False,"stack_dir":str(stack),"phase":"show","reason":"Plan JSON was invalid"}
+    result=_plan_summary(data,"generated")
+    result.update({"stack_dir":str(stack),"repo_path":str(repo),"workspace":workspace or None,
+                   "live_comparison":bool(args.get("compare_live",True)),"variable_file_count":len(resolved_vars),
+                   "init_attempted":bool(args.get("init",False)),"override_caps_received":len(override_caps)})
+    if override_caps:
+        result["warning"]="override_caps were not applied because the contract does not define their object fields"
+    return result

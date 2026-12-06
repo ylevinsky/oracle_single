@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Two hundred forty-eight contracts dispatch
+arguments against the source JSON Schemas. Two hundred forty-nine contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -84,6 +84,8 @@ AWS Knowledge search, documentation, regional availability, region listing, and 
 are forwarded to the public AWS Knowledge MCP endpoint through an allowlisted Streamable HTTP client.
 OpenTofu/Terraform workspace listing can optionally initialize a stack and upgrade providers;
 S3 backend profiles are selected explicitly and SSO login is attempted only for configured SSO profiles.
+OpenTofu/Terraform plan summaries report resource actions, drift, output names, and check status
+without returning any planned, prior, or sensitive values.
 `uv_venv_rebuild` reports the selected project environment and can create or swap it with
 `uv`; replacement is confirmation-gated, keeps a timestamped backup, and restores it if
 creation fails. The dotenv editor preserves existing line endings and permissions, requires an explicit

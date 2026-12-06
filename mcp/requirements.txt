@@ -1,0 +1,4 @@
+mcp>=1.27,<2
+psycopg2-binary>=2.9,<3
+jsonschema>=4.23,<5
+PyYAML>=6.0,<7

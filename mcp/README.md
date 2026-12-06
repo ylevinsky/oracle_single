@@ -1,0 +1,117 @@
+# postgres-common MCP server
+
+This is an independent MCP server implementing contracts from `spec/`. Start
+it from the repository root with:
+
+```powershell
+uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt python .\mcp\postgres_mcp.py
+```
+
+The contract documents contain 472 tool interfaces. The server publishes their
+neutral names (without the documentation-only `exp-` prefix) and validates
+arguments against the source JSON Schemas. Two hundred thirty-six contracts dispatch
+to local handlers: document/search/cache operations, evidence-backed graph reads,
+eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
+query-plan analysis, schema introspection and snapshots, heuristic index
+recommendations, optional pg_stat_monitor/pg_kcache/pg_partman and pgvector
+inspection, migration history and execution, WAL and object-catalog browsing,
+backup-directory inspection, backend actions with confirmation guards,
+guarded vacuum/analyze, bloat and performance remediation, extension management,
+and join-execution tracking, tenant-scoped lexical, fuzzy, vector, and graph
+search, embedding generation, deterministic RAG evaluation, and query/export
+helpers, plus a local token-frequency option scorer, embedding-service status and
+self-check, Mem0 backend configuration/probing plus separate-store memory add/search
+through the configured Mem0 OSS REST API, read-only Coralogix Prometheus metric
+availability checks through the Metrics API, and tenant-scoped duplicate
+detection with optional bounded vector-neighbor review and confirmation-gated
+soft archival, and a command runner that requires explicit confirmation, bounds
+execution time and returned output, and redacts common credential patterns, plus
+Cursor Agent CLI inspection and bounded bundle-file searches, and read-only Cursor
+configuration scanning with SQLite support and credential redaction, plus
+read-only Windows MCP process inspection with Security-log attribution limits and
+targeted termination of other local `postgres_mcp.py` processes, and
+tenant-scoped graph extraction/backfill with exact-evidence validation, including
+optional per-chunk graph extraction during document ingestion plus
+dry-run-first relational graph normalization; database partitioning advice,
+performance baselines, function-statistics reporting, rule-based slow-query
+plan diagnosis, and read-only Kubernetes context/deployment/log inspection with
+bounded output and credential redaction, plus a confirmation-gated Kubernetes deployment rollout restart with bounded wait; configured pg_dumpall backups exclude role password hashes; dry-run-first named symbolic links are available under configured temp and local-bin directories, and deployer config links require confirmation; local PostgreSQL recovery probes the saved connection and starts only with confirmation; Hermes SQLite backups use a dedicated destination with sanitized config copies and bounded retention; database registry readers scan JSON, JSONC, TOML, and YAML without connecting or returning credential values; entry schemas report observed fields from configured registry files, and infrastructure-to-registry comparison and instance-reference search support local files or a selected Git revision; Yahoo Finance stock search, quotes, and price history are available through its search and chart endpoints; PostgreSQL COMMENT metadata is available for relations and columns. Graph extraction uses
+`POSTGRES_COMMON_CHAT_COMPLETIONS_URL`, `POSTGRES_COMMON_GRAPH_MODEL`, and an
+optional `POSTGRES_COMMON_GRAPH_API_KEY` or `OPENAI_API_KEY`. The scorer is explicitly
+heuristic and does not claim language-model likelihoods. A PostgreSQL MCP import
+and catalog smoke check plus a 30-percent storage-sizing calculator are also
+available. Foreign-key dependency
+graphs report topological order and cycles; cascade simulation is catalog-only,
+never executes the requested operation, and notes where row effects cannot be
+estimated. Replication lag reports
+the currently selected primary or standby and
+states that it cannot compare a second saved connection without a selector.
+Batch dispatch runs up to eight validated local calls sequentially and reports
+each failure without hiding earlier results. Local file changes are dry-run by
+default and require explicit confirmation. Local document helpers include
+bounded text extraction and PDF reader fallbacks. Skill link removal is dry-run
+first, preserves real directories by default, and requires confirmation for changes.
+Global configuration audit compares only detected client roots and returns fingerprints,
+rule and skill inventories, and hook counts without file contents. Global skill sync uses
+a configured source/store and target homes, stages each copy
+before replacement, and excludes symbolic links from the source tree. The shell-script runner
+requires confirmation, uses configured interpreter aliases, bounds execution, and redacts output.
+Agent guardrail audit reports policy-text term signals and hook-count differences across
+clients without returning policy contents; these are review signals rather than pass/fail proof.
+Hermes profile skill synchronization previews copies that can be replaced with links to the
+configured shared skill store; it keeps a backup before swapping each profile directory.
+Developer CLI setup checks `codex` by default and previews an npm install of `@openai/codex`
+when absent; the executable and package are configurable, and installation requires explicit confirmation.
+Local Git diff review accepts a commit, a two-revision range, or the current worktree and
+limits selected files, context lines, and returned bytes without invoking external diff tools;
+common credential patterns and private-key blocks are redacted from returned diff text.
+The local commit helper previews selected or staged paths, requires explicit confirmation,
+avoids including unrelated staged paths when a path selection is supplied, and can push
+with a non-interactive Git prompt only when requested.
+PR-apply status reads a configured JSON status file, returns only the current PR, stage,
+and activity age, and reports staleness against a bounded threshold.
+Markdown pruning previews only long notes, findings, conclusions, lessons, or decision-history
+sections, writes them to digest-named note files, and leaves source links after confirmation.
+`uv_venv_rebuild` reports the selected project environment and can create or swap it with
+`uv`; replacement is confirmation-gated, keeps a timestamped backup, and restores it if
+creation fails. The dotenv editor preserves existing line endings and permissions, requires an explicit
+non-dry-run confirmation to write, and never returns the supplied value.
+Untracked-file removal is limited to regular files inside a Git worktree, checks the
+index before deletion, and remains dry-run-first.
+`recovery_status` reports the selected PostgreSQL server's recovery role, WAL receive
+and replay positions, replay pause state, and pending replay bytes.
+Local checkout removal previews the selected Git worktree, reports whether it is dirty,
+and requires both non-dry-run mode and confirmation before deleting it. Linked worktrees
+are removed through Git to clear their worktree registration.
+Some handlers return capability
+limits where optional extensions or historical samples are unavailable.
+`check_instance_consistency` compares peer records from explicitly configured
+instance files and reports field differences without labeling them invalid.
+The remaining contracts return an explicit
+`NotImplementedError`; the interface catalogue does not contain the underlying
+AWS, GitHub, cloud, deployment, or host-side implementations.
+
+Coralogix metric checks use `CORALOGIX_<ACCOUNT>_METRICS_URL` and
+`CORALOGIX_<ACCOUNT>_API_KEY` (for example, the `PROD` account); the key is sent
+only as a bearer token and is never included in a result.
+
+The existing `myoracle` MCP server also exposes `list_postgres_common_tools`
+and `call_postgres_common_tool` as a compatibility bridge. Clients can browse
+the full catalogue in pages and call an implemented neutral tool name through
+the original endpoint.
+
+Configure the PostgreSQL connection in `.db/connections.json` (selected by
+`POSTGRES_COMMON_CONNECTION`, default `local_rag`) and set
+`POSTGRES_COMMON_TENANT_ID`, `POSTGRES_COMMON_EMBEDDING_URL`, and
+`POSTGRES_COMMON_EMBEDDING_MODEL` for document and QA retrieval operations.
+The embedding endpoint must be
+OpenAI-compatible and return vectors with 1536 dimensions. `POSTGRES_COMMON_EMBEDDING_API_KEY`
+is optional. RAG reads and writes use the same tenant ID. Graph queries also
+require tenant filters; `session_graph_query` uses the configured
+`POSTGRES_COMMON_SESSION_ID` or a `session_id` argument.
+
+Apply all five database migrations in order using [the schema guide](sql/README.md)
+before using the RAG, graph, and session-memory tools. Apply the fifth migration
+before calling `performance_baseline`. The server does not execute DDL
+automatically. Failure recording redacts common token, password, and
+credential patterns before storing error text.

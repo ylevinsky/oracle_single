@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import re
+from datetime import datetime, timezone
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
@@ -258,3 +259,131 @@ def get_env0_deployment_actor(args: dict[str,Any]) -> dict[str,Any]:
         result["audit_checked"]=False
         result["audit_reason"]=str(exc)
     return result
+
+
+def list_env0_environment_deployments(args: dict[str,Any]) -> dict[str,Any]:
+    """List bounded Env0 deployments filtered by environment, project, status, actor, or date."""
+    environment_id=str(args.get("environment_id") or "").strip()
+    supplied_url=str(args.get("url") or "").strip()
+    project_id=str(args.get("project_id") or "").strip()
+    if supplied_url:
+        parsed=urlsplit(supplied_url)
+        if parsed.scheme!="https" or not parsed.hostname or not (
+                parsed.hostname=="env0.com" or parsed.hostname.endswith(".env0.com")):
+            raise ValueError("url must be an Env0 HTTPS URL")
+        if not environment_id:
+            match=re.search(r"(?:^|/)environments/([A-Za-z0-9_-]{8,128})(?:/|$)",parsed.path)
+            if not match:
+                match=re.search(r"/([A-Za-z0-9_-]{8,128})/?$",parsed.path)
+            if match:
+                environment_id=match.group(1)
+    for name,value in (("environment_id",environment_id),("project_id",project_id)):
+        if value and not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",value):
+            raise ValueError(f"{name} contains unsupported characters")
+    limit=max(1,min(int(args.get("limit",20)),100))
+    statuses=args.get("statuses") or []
+    if not isinstance(statuses,list) or len(statuses)>30 or any(
+            not isinstance(value,str) or not re.fullmatch(r"[A-Za-z0-9_ -]{1,64}",value)
+            for value in statuses):
+        raise ValueError("statuses must contain at most 30 simple status names")
+    deployer=str(args.get("deployer") or "").strip().casefold()
+    if len(deployer)>256 or any(ord(ch)<32 for ch in deployer):
+        raise ValueError("deployer must be at most 256 printable characters")
+
+    def parse_date(name: str) -> datetime | None:
+        raw=str(args.get(name) or "").strip()
+        if not raw:
+            return None
+        try:
+            parsed=datetime.fromisoformat(raw.replace("Z","+00:00"))
+        except ValueError:
+            raise ValueError(f"{name} must be an ISO 8601 timestamp") from None
+        if parsed.tzinfo is None:
+            parsed=parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
+    created_after=parse_date("created_after")
+    created_before=parse_date("created_before")
+    if created_after and created_before and created_after>created_before:
+        raise ValueError("created_after must not be later than created_before")
+    api_key=os.environ.get("ENV0_API_KEY","").strip()
+    api_secret=os.environ.get("ENV0_API_SECRET","").strip()
+    if not api_key or not api_secret:
+        return {"available":False,"deployments":[],
+                "reason":"Set ENV0_API_KEY and ENV0_API_SECRET to use the Env0 API"}
+    base=os.environ.get("ENV0_API_ENDPOINT","https://api.env0.com").strip().rstrip("/")
+    parsed_base=urlsplit(base)
+    if parsed_base.scheme!="https" or not parsed_base.hostname or parsed_base.username or parsed_base.password or parsed_base.query or parsed_base.fragment:
+        raise ValueError("ENV0_API_ENDPOINT must be an HTTPS origin or base path without credentials or query")
+    auth=base64.b64encode(f"{api_key}:{api_secret}".encode("utf-8")).decode("ascii")
+    organization=os.environ.get("ENV0_ORGANIZATION_ID","").strip()
+    environments: list[dict[str,Any]]=[]
+    try:
+        if environment_id:
+            environments=[{"id":environment_id,"projectId":project_id or None}]
+        else:
+            offset=0
+            while len(environments)<200:
+                query={"limit":str(min(100,200-len(environments))),"offset":str(offset)}
+                if organization:
+                    query["organizationId"]=organization
+                page=_rows(_api_get(base,"/environments",query,auth),"environments")
+                environments.extend(page)
+                if not page:
+                    break
+                offset+=len(page)
+                if len(page)<min(100,200-(len(environments)-len(page))):
+                    break
+            if project_id:
+                environments=[row for row in environments if str(row.get("projectId") or "")==project_id]
+        deployments=[]
+        scanned=0
+        allowed_statuses={value.upper().replace(" ","_") for value in statuses}
+        for env in environments:
+            env_id=str(env.get("id") or "").strip()
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",env_id):
+                continue
+            query={"limit":"100","offset":"0"}
+            rows=_rows(_api_get(base,"/environments/"+quote(env_id,safe="")+"/deployments",query,auth),"deployments")
+            scanned+=len(rows)
+            for row in rows:
+                status=str(row.get("status") or row.get("deploymentStatus") or "").upper().replace(" ","_")
+                if allowed_statuses and status not in allowed_statuses:
+                    continue
+                actor_values=[str(row.get(key) or "").casefold() for key in
+                              ("startedBy","deployerUserId","deployerEmail","startedByEmail","deployerName")]
+                if deployer and not any(deployer in value for value in actor_values):
+                    continue
+                created=row.get("createdAt") or row.get("startedAt") or row.get("queuedAt")
+                try:
+                    created_dt=datetime.fromisoformat(str(created).replace("Z","+00:00")).astimezone(timezone.utc) if created else None
+                except ValueError:
+                    created_dt=None
+                if created_after and (created_dt is None or created_dt<created_after):
+                    continue
+                if created_before and (created_dt is None or created_dt>created_before):
+                    continue
+                selected={key:value for key,value in {
+                    "deployment_id":row.get("id") or row.get("deploymentLogId"),
+                    "environment_id":env_id,
+                    "environment_name":row.get("environmentName") or env.get("name"),
+                    "project_id":row.get("projectId") or env.get("projectId"),
+                    "status":row.get("status") or row.get("deploymentStatus"),
+                    "type":row.get("type") or row.get("deploymentType"),
+                    "deployer":row.get("deployerEmail") or row.get("startedByEmail") or row.get("deployerName") or row.get("startedBy"),
+                    "created_at":created,
+                    "url":row.get("url")}.items() if value is not None}
+                deployments.append(selected)
+                if len(deployments)>=limit:
+                    break
+            if len(deployments)>=limit:
+                break
+    except RuntimeError as exc:
+        return {"available":False,"deployments":[],"reason":str(exc)}
+    deployments.sort(key=lambda row:str(row.get("created_at") or ""),reverse=True)
+    return {"available":True,"environment_count":len(environments),
+            "deployment_count":len(deployments),"deployments":deployments,
+            "filters":{"environment_id":environment_id or None,"project_id":project_id or None,
+                       "statuses":statuses,"deployer":deployer or None,
+                       "created_after":args.get("created_after"),"created_before":args.get("created_before")},
+            "truncated":scanned>=limit or len(environments)>=200 or len(deployments)>=limit}

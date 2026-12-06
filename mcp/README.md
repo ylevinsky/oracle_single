@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred three contracts dispatch
+arguments against the source JSON Schemas. Three hundred four contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -115,6 +115,8 @@ deployments for environments visible to the configured account; set ENV0_ORGANIZ
 the API key spans organizations. It returns selected deployment metadata only and does not mutate Env0.
 `get_env0_deployment_actor` reads the deployment initiator metadata and can search organization audit
 events when the deployment record lacks an actor; it returns only the matching actor and event fields.
+`list_env0_environment_deployments` lists selected deployment metadata with environment/project,
+status, deployer, and ISO timestamp filters, capped at 100 results.
 `fix_brew_path_shadow` finds earlier PATH entries hiding executables installed by a Homebrew formula;
 it previews by default, and moving the shadowing files to adjacent backup names requires confirmation.
 `list_organization_ec2_instances` lists bounded EC2 instance metadata for one explicitly

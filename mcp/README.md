@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred eleven contracts dispatch
+arguments against the source JSON Schemas. Three hundred twelve contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -131,6 +131,9 @@ or applying the deployment.
 `check_env0_environment_gates_and_apply` reports the same gates in dry-run mode by default; applying
 requires `dry_run=false`, `confirm=true`, and an existing `WAITING_FOR_USER` deployment. Failed gates
 block resume unless `acknowledge_gate_failures=true`; bounded polling reports completion or timeout.
+`check_gcp_connection_headroom` compares a bounded recent Cloud SQL PostgreSQL connection peak with
+the configured `max_connections` flag using Cloud Monitoring and Cloud SQL Admin APIs. It reports
+unknown limits when that flag is not explicitly set rather than inferring server defaults.
 `fix_brew_path_shadow` finds earlier PATH entries hiding executables installed by a Homebrew formula;
 it previews by default, and moving the shadowing files to adjacent backup names requires confirmation.
 `list_organization_ec2_instances` lists bounded EC2 instance metadata for one explicitly

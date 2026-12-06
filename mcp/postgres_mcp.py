@@ -74,6 +74,9 @@ _CORE_TOOLS = {
     "lookup_ip_region",
     "confluence_read_page",
     "list_aws_account_regions",
+    "describe_rds_instances",
+    "get_rds_endpoint",
+    "describe_elasticache_endpoints",
     "cursor_agent_cli",
     "search_cursor_plugin_config",
     "inspect_mcp_processes",
@@ -552,6 +555,12 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from aws_account_tools import list_aws_account_regions
 
         return list_aws_account_regions(args)
+    if spec.name in {"describe_rds_instances", "get_rds_endpoint", "describe_elasticache_endpoints"}:
+        from aws_account_tools import describe_elasticache_endpoints, describe_rds_instances, get_rds_endpoint
+
+        return {"describe_rds_instances": describe_rds_instances,
+                "get_rds_endpoint": get_rds_endpoint,
+                "describe_elasticache_endpoints": describe_elasticache_endpoints}[spec.name](args)
     if spec.name in {"current_local_date", "file_text_extract", "extract_pdf_text", "local_file_copy", "local_file_create", "set_dotenv_variable", "remove_untracked_file",
                      "local_file_delete", "local_file_rename", "open_local_file"}:
         from local_tools import run as run_local

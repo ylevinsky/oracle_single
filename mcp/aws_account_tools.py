@@ -83,21 +83,80 @@ def _run(aws: str, arguments: list[str], profile: str, region: str,
     return payload, None
 
 
-def list_aws_account_regions(args: dict[str, Any]) -> dict[str, Any]:
-    project_name = str(args["project_name"])
+def _resolve_project(project_name: str, profile_arg: str = "",
+                     region_arg: str = "") -> tuple[str | None, str | None, str | None]:
     if project_name not in _PROJECT_ALIASES:
         raise ValueError("project_name must be one of the documented project aliases")
     config = _project_config(project_name)
-    profile = str(args.get("profile") or config.get("profile") or "").strip()
+    profile = profile_arg.strip() or config.get("profile", "")
     if not profile:
-        return {"available": False, "project_name": project_name,
-                "reason": "Select profile or map project_name to a profile in POSTGRES_COMMON_AWS_PROJECTS_JSON"}
+        return None, None, "Select profile or map project_name to a profile in POSTGRES_COMMON_AWS_PROJECTS_JSON"
     if not _PROFILE_RE.fullmatch(profile):
         raise ValueError("profile contains unsupported characters")
-    region = config.get("region") or _configured_region(profile)
+    region = region_arg.strip() or config.get("region") or _configured_region(profile)
     if not region or not _REGION_RE.fullmatch(region):
-        return {"available": False, "project_name": project_name, "profile": profile,
-                "reason": "Set a valid AWS region in the selected profile or AWS_REGION/AWS_DEFAULT_REGION"}
+        return profile, None, "Set a valid AWS region in the selected profile or AWS_REGION/AWS_DEFAULT_REGION"
+    return profile, region, None
+
+
+def _identity(aws: str, profile: str, region: str, auto_login: bool = False) -> tuple[str | None, str | None, bool]:
+    identity, error = _run(aws, ["sts", "get-caller-identity"], profile, region, 20)
+    login_attempted = False
+    if error and auto_login:
+        from tofu_tools import _maybe_sso_login
+
+        login_attempted, login_error = _maybe_sso_login(profile, 300)
+        if login_error:
+            return None, login_error, login_attempted
+        if login_attempted:
+            identity, error = _run(aws, ["sts", "get-caller-identity"], profile, region, 20)
+    if error:
+        return None, error, login_attempted
+    account_id = identity.get("Account")
+    if not isinstance(account_id, str) or not re.fullmatch(r"\d{12}", account_id):
+        return None, "AWS identity response did not include a valid account ID", login_attempted
+    return account_id, None, login_attempted
+
+
+def _endpoint(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    return {key: value.get(key) for key in ("Address", "Port", "HostedZoneId") if key in value}
+
+
+def _rds_instance(value: dict[str, Any]) -> dict[str, Any]:
+    result = {key: value.get(key) for key in (
+        "DBInstanceIdentifier", "DBInstanceClass", "Engine", "EngineVersion", "DBInstanceStatus",
+        "AllocatedStorage", "StorageType", "MultiAZ", "AvailabilityZone", "PubliclyAccessible",
+        "BackupRetentionPeriod", "DBClusterIdentifier") if key in value}
+    result["endpoint"] = _endpoint(value.get("Endpoint"))
+    group = value.get("DBSubnetGroup")
+    if isinstance(group, dict):
+        result["subnet_group"] = {key: group[key] for key in ("DBSubnetGroupName", "VpcId") if key in group}
+    return result
+
+
+def _rds_cluster(value: dict[str, Any]) -> dict[str, Any]:
+    result = {key: value.get(key) for key in (
+        "DBClusterIdentifier", "Status", "Engine", "EngineVersion", "Endpoint", "ReaderEndpoint",
+        "Port", "MultiAZ", "AvailabilityZones", "BackupRetentionPeriod", "StorageEncrypted",
+        "IAMDatabaseAuthenticationEnabled", "DatabaseName") if key in value}
+    members = value.get("DBClusterMembers")
+    if isinstance(members, list):
+        result["members"] = [{key: member[key] for key in (
+            "DBInstanceIdentifier", "IsClusterWriter", "PromotionTier") if key in member}
+            for member in members if isinstance(member, dict)]
+    return result
+
+
+def list_aws_account_regions(args: dict[str, Any]) -> dict[str, Any]:
+    project_name = str(args["project_name"])
+    profile, region, error = _resolve_project(project_name, str(args.get("profile") or ""))
+    if error:
+        result = {"available": False, "project_name": project_name, "reason": error}
+        if profile:
+            result["profile"] = profile
+        return result
     requested_regions = args.get("regions") or []
     if not isinstance(requested_regions, list) or len(requested_regions) > 40:
         raise ValueError("regions must be a list containing at most 40 names")
@@ -109,13 +168,9 @@ def list_aws_account_regions(args: dict[str, Any]) -> dict[str, Any]:
         return {"available": False, "project_name": project_name, "profile": profile,
                 "reason": "AWS CLI was not found"}
 
-    identity, error = _run(aws, ["sts", "get-caller-identity"], profile, region, 20)
+    account_id, error, _ = _identity(aws, profile, region)
     if error:
         return {"available": False, "project_name": project_name, "profile": profile, "reason": error}
-    account_id = identity.get("Account")
-    if not isinstance(account_id, str) or not re.fullmatch(r"\d{12}", account_id):
-        return {"available": False, "project_name": project_name, "profile": profile,
-                "reason": "AWS identity response did not include a valid account ID"}
     command = ["ec2", "describe-regions", "--all-regions"]
     if requested_regions:
         command.extend(["--region-names", *requested_regions])
@@ -137,3 +192,125 @@ def list_aws_account_regions(args: dict[str, Any]) -> dict[str, Any]:
     regions.sort(key=lambda item: item["region"])
     return {"available": True, "project_name": project_name, "profile": profile,
             "account_id": account_id, "region_count": len(regions), "regions": regions}
+
+
+def describe_rds_instances(args: dict[str, Any]) -> dict[str, Any]:
+    project_name = str(args["project_name"])
+    profile, region, error = _resolve_project(project_name, region_arg=str(args["region"]))
+    if error:
+        return {"available": False, "project_name": project_name, "region": args["region"], "reason": error}
+    identifiers = args.get("db_instance_identifiers")
+    if not isinstance(identifiers, list) or not 1 <= len(identifiers) <= 50:
+        raise ValueError("db_instance_identifiers must contain 1 to 50 identifiers")
+    if any(not isinstance(item, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,62}", item)
+           for item in identifiers):
+        raise ValueError("db_instance_identifiers contains an invalid identifier")
+    aws = shutil.which("aws")
+    if not aws:
+        return {"available": False, "project_name": project_name, "region": region, "reason": "AWS CLI was not found"}
+    account_id, error, login_attempted = _identity(aws, profile, region, bool(args.get("auto_login", True)))
+    if error:
+        return {"available": False, "project_name": project_name, "profile": profile,
+                "region": region, "reason": error, "auto_login_attempted": login_attempted}
+    cmd = ["rds", "describe-db-instances", "--filters",
+           "Name=db-instance-id,Values=" + ",".join(identifiers)]
+    payload, error = _run(aws, cmd, profile, region, 60)
+    if error:
+        return {"available": False, "project_name": project_name, "profile": profile,
+                "region": region, "account_id": account_id, "reason": error,
+                "auto_login_attempted": login_attempted}
+    rows = payload.get("DBInstances")
+    if not isinstance(rows, list):
+        return {"available": False, "project_name": project_name, "profile": profile,
+                "region": region, "reason": "AWS returned an unexpected RDS instance list"}
+    instances = [_rds_instance(item) for item in rows if isinstance(item, dict)]
+    return {"available": True, "project_name": project_name, "profile": profile, "region": region,
+            "account_id": account_id, "instances": instances, "instance_count": len(instances),
+            "requested_count": len(identifiers), "auto_login_attempted": login_attempted}
+
+
+def get_rds_endpoint(args: dict[str, Any]) -> dict[str, Any]:
+    project_name = str(args["project_name"])
+    profile, region, error = _resolve_project(project_name, region_arg=str(args["region"]))
+    if error:
+        return {"available": False, "project_name": project_name, "region": args["region"], "reason": error}
+    instance_id = str(args.get("db_instance_identifier") or "").strip()
+    cluster_id = str(args.get("db_cluster_identifier") or "").strip()
+    if not instance_id and not cluster_id:
+        raise ValueError("provide db_instance_identifier or db_cluster_identifier")
+    for value in (instance_id, cluster_id):
+        if value and not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,62}", value):
+            raise ValueError("database identifier contains unsupported characters")
+    aws = shutil.which("aws")
+    if not aws:
+        return {"available": False, "project_name": project_name, "region": region, "reason": "AWS CLI was not found"}
+    result: dict[str, Any] = {"available": True, "project_name": project_name, "profile": profile, "region": region}
+    if instance_id:
+        payload, error = _run(aws, ["rds", "describe-db-instances", "--db-instance-identifier", instance_id],
+                              profile, region, 45)
+        rows = payload.get("DBInstances") if payload else None
+        if error or not isinstance(rows, list):
+            result["instance_error"] = error or "AWS returned an unexpected RDS instance list"
+        else:
+            result["instance"] = _rds_instance(rows[0]) if rows and isinstance(rows[0], dict) else None
+    if cluster_id:
+        payload, error = _run(aws, ["rds", "describe-db-clusters", "--db-cluster-identifier", cluster_id],
+                              profile, region, 45)
+        rows = payload.get("DBClusters") if payload else None
+        if error or not isinstance(rows, list):
+            result["cluster_error"] = error or "AWS returned an unexpected RDS cluster list"
+        else:
+            result["cluster"] = _rds_cluster(rows[0]) if rows and isinstance(rows[0], dict) else None
+    return result
+
+
+def describe_elasticache_endpoints(args: dict[str, Any]) -> dict[str, Any]:
+    groups = args.get("groups")
+    if not isinstance(groups, list) or not 1 <= len(groups) <= 5:
+        raise ValueError("groups must contain 1 to 5 entries")
+    aws = shutil.which("aws")
+    if not aws:
+        return {"available": False, "reason": "AWS CLI was not found", "groups": []}
+    results = []
+    for group in groups:
+        if not isinstance(group, dict):
+            raise ValueError("each group must be an object")
+        project_name = str(group.get("project_name") or "")
+        region = str(group.get("region") or "")
+        group_id = str(group.get("replication_group_id") or "").strip()
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,39}", group_id):
+            raise ValueError("replication_group_id contains unsupported characters")
+        if not _REGION_RE.fullmatch(region):
+            raise ValueError("group region contains unsupported characters")
+        profile, resolved_region, error = _resolve_project(project_name, region_arg=region)
+        if error:
+            results.append({"replication_group_id": group_id, "project_name": project_name,
+                            "region": region, "available": False, "reason": error})
+            continue
+        payload, error = _run(aws, ["elasticache", "describe-replication-groups",
+                                    "--replication-group-id", group_id], profile, resolved_region, 45)
+        if error:
+            results.append({"replication_group_id": group_id, "project_name": project_name,
+                            "profile": profile, "region": resolved_region, "available": False, "reason": error})
+            continue
+        rows = payload.get("ReplicationGroups")
+        if not isinstance(rows, list):
+            results.append({"replication_group_id": group_id, "project_name": project_name,
+                            "profile": profile, "region": resolved_region, "available": False,
+                            "reason": "AWS returned an unexpected ElastiCache group list"})
+            continue
+        if not rows or not isinstance(rows[0], dict):
+            results.append({"replication_group_id": group_id, "project_name": project_name,
+                            "profile": profile, "region": resolved_region, "available": True, "group": None})
+            continue
+        source = rows[0]
+        group_result = {key: source[key] for key in (
+            "ReplicationGroupId", "Status", "ClusterEnabled", "MultiAZ",
+            "AutomaticFailover", "TransitEncryptionEnabled", "AtRestEncryptionEnabled") if key in source}
+        group_result["primary_endpoint"] = _endpoint(source.get("NodeGroups", [{}])[0].get("PrimaryEndpoint")
+            if isinstance(source.get("NodeGroups"), list) and source["NodeGroups"]
+            and isinstance(source["NodeGroups"][0], dict) else None)
+        group_result["reader_endpoint"] = _endpoint(source.get("ReaderEndpoint"))
+        results.append({"replication_group_id": group_id, "project_name": project_name, "profile": profile,
+                        "region": resolved_region, "available": True, "group": group_result})
+    return {"available": True, "group_count": len(results), "groups": results}

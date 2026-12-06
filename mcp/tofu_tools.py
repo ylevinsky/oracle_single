@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+import configparser
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+
+def _command(executable: str, args: list[str]) -> list[str]:
+    if os.name == "nt" and Path(executable).suffix.casefold() in {".cmd", ".bat"}:
+        return [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c",
+                subprocess.list2cmdline([executable, *args])]
+    return [executable, *args]
+
+
+def _stack_path(args: dict[str, Any]) -> tuple[Path, Path]:
+    repo_text = str(args.get("repo_path") or "").strip()
+    repo = Path(repo_text).expanduser().resolve() if repo_text else None
+    stack = Path(str(args["stack_dir"])).expanduser()
+    if not stack.is_absolute():
+        stack = (repo or Path.cwd()) / stack
+    stack = stack.resolve()
+    if not stack.is_dir():
+        raise ValueError("stack_dir must be an existing directory")
+    if repo:
+        try:
+            stack.relative_to(repo)
+        except ValueError:
+            raise ValueError("stack_dir must be inside repo_path") from None
+    return stack, repo or stack
+
+
+def _is_s3_backend(stack: Path) -> bool:
+    scanned = 0
+    for path in [*stack.glob("*.tf"), *stack.glob("*.tofu")]:
+        try:
+            if path.stat().st_size > 2_000_000:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if re.search(r'\bbackend\s+"s3"', text):
+            return True
+        scanned += 1
+        if scanned >= 200:
+            break
+    return False
+
+
+def _sso_profile_configured(profile: str) -> bool:
+    config_path = Path(os.environ.get("AWS_CONFIG_FILE", Path.home() / ".aws" / "config")).expanduser()
+    if not config_path.is_file():
+        return False
+    parser = configparser.ConfigParser()
+    try:
+        parser.read(config_path, encoding="utf-8")
+    except (OSError, configparser.Error):
+        return False
+    section = "default" if profile == "default" else f"profile {profile}"
+    if not parser.has_section(section):
+        return False
+    return any(parser.has_option(section, key) for key in ("sso_session", "sso_start_url"))
+
+
+def _maybe_sso_login(profile: str, timeout: int) -> tuple[bool, str | None]:
+    aws = shutil.which("aws")
+    if not aws:
+        return False, "AWS CLI was not found for the selected S3 backend profile"
+    try:
+        check = subprocess.run(_command(aws, ["sts", "get-caller-identity", "--profile", profile,
+                                              "--output", "json"]), stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=20, shell=False, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        check = None
+    if check is not None and check.returncode == 0:
+        return False, None
+    if not _sso_profile_configured(profile):
+        return False, "AWS profile is not configured for SSO; automatic login was not attempted"
+    try:
+        login = subprocess.run(_command(aws, ["sso", "login", "--profile", profile]),
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=min(timeout, 300),
+                               shell=False, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False, "AWS SSO login did not complete"
+    if login.returncode:
+        return False, "AWS SSO login failed; output suppressed"
+    return True, None
+
+
+def tofu_stack_workspaces(args: dict[str, Any]) -> dict[str, Any]:
+    stack, repo = _stack_path(args)
+    if not any(stack.glob("*.tf")) and not any(stack.glob("*.tofu")):
+        return {"available": False, "stack_dir": str(stack), "reason": "No .tf or .tofu files found"}
+    timeout = max(30, min(int(args.get("timeout_s", 600)), 3600))
+    init = bool(args.get("init", False))
+    upgrade = bool(args.get("upgrade", False))
+    if upgrade and not init:
+        raise ValueError("upgrade=true requires init=true")
+    executable = shutil.which("tofu") or shutil.which("terraform")
+    if not executable:
+        return {"available": False, "stack_dir": str(stack), "reason": "OpenTofu/Terraform CLI was not found"}
+    environment = os.environ.copy()
+    environment.update({"TF_INPUT": "0", "TF_IN_AUTOMATION": "1"})
+    backend_profile = str(args.get("backend_profile") or "").strip()
+    auto_login_attempted = False
+    if backend_profile:
+        if not re.fullmatch(r"[A-Za-z0-9+=,.@_-]{1,128}", backend_profile):
+            raise ValueError("backend_profile contains unsupported characters")
+        if _is_s3_backend(stack):
+            environment.update({"AWS_PROFILE": backend_profile, "AWS_SDK_LOAD_CONFIG": "1"})
+            if bool(args.get("auto_login", True)):
+                logged_in, error = _maybe_sso_login(backend_profile, timeout)
+                auto_login_attempted = logged_in
+                if error:
+                    return {"available": False, "stack_dir": str(stack), "error": error,
+                            "backend_profile": backend_profile}
+        else:
+            return {"available": False, "stack_dir": str(stack),
+                    "reason": "backend_profile is supported only for an S3 backend"}
+    if init:
+        command = [executable, "init", "-input=false", "-no-color"]
+        if upgrade:
+            command.append("-upgrade")
+        try:
+            initialized = subprocess.run(_command(executable, command[1:]), cwd=stack, env=environment,
+                                         capture_output=True, timeout=timeout, shell=False, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"available": False, "stack_dir": str(stack), "phase": "init",
+                    "error_type": type(exc).__name__}
+        if initialized.returncode:
+            return {"available": False, "stack_dir": str(stack), "phase": "init",
+                    "exit_code": initialized.returncode, "reason": "OpenTofu/Terraform init failed; output suppressed"}
+    command = [executable, "workspace", "list", "-no-color"]
+    try:
+        listed = subprocess.run(_command(executable, command[1:]), cwd=stack, env=environment,
+                                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                timeout=timeout, shell=False, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"available": False, "stack_dir": str(stack), "phase": "workspace_list",
+                "error_type": type(exc).__name__}
+    if listed.returncode:
+        return {"available": False, "stack_dir": str(stack), "phase": "workspace_list",
+                "exit_code": listed.returncode, "reason": "Workspace listing failed; output suppressed",
+                "init_attempted": init}
+    workspaces=[]
+    current=None
+    for line in listed.stdout.splitlines():
+        current_row=line.lstrip().startswith("*")
+        name=line.strip().lstrip("* ").strip()
+        if name:
+            workspaces.append(name)
+            if current_row:
+                current=name
+    return {"available": True, "stack_dir": str(stack), "repo_path": str(repo),
+            "cli": Path(executable).name, "init_attempted": init, "upgrade": upgrade,
+            "backend_profile": backend_profile or None, "auto_login_attempted": auto_login_attempted,
+            "requested_workspace": args.get("workspace"),
+            "requested_workspace_exists": args.get("workspace") in workspaces if args.get("workspace") else None,
+            "workspaces": workspaces,
+            "current_workspace": current, "workspace_count": len(workspaces)}

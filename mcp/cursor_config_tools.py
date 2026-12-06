@@ -3,7 +3,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sqlite3
+import stat
+import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any, Iterator
@@ -17,6 +20,71 @@ _MAX_FILES=2000
 _MAX_TOTAL_BYTES=100*1024*1024
 _SECRET_KEY=re.compile(r"(?:password|passwd|secret|token|api.?key|private.?key|credential|authorization|access.?key)",re.I)
 _SECRET_VALUE=re.compile(r"(?i)(?:bearer\s+[a-z0-9._~+/=-]{12,}|\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{15,}|(?:AKIA|ASIA)[A-Z0-9]{16}|sk-[A-Za-z0-9_-]{20,})|-----BEGIN [A-Z ]*PRIVATE KEY-----)")
+
+
+def enforce_cursor_permissions(args:dict[str,Any])->dict[str,Any]:
+    """Restrict Cursor settings permissions to the current user."""
+    dry_run=bool(args.get("dry_run",False))
+    appdata=Path(os.environ.get("APPDATA",Path.home()/"AppData"/"Roaming"))
+    roots=[appdata/"Cursor"/"User",Path.home()/".cursor"]
+    targets=[]
+    for root in roots:
+        if root.is_symlink() or not root.is_dir():
+            continue
+        targets.append(root)
+    if not targets:
+        return {"available":True,"dry_run":dry_run,"changed":False,"paths":[],
+                "reason":"No Cursor settings directories were found"}
+    if dry_run:
+        return {"available":True,"dry_run":True,"changed":False,
+                "paths":[str(path) for path in targets],
+                "reason":"Preview only; no permissions were changed"}
+
+    if os.name=="nt":
+        try:
+            identity=subprocess.run(["whoami.exe"],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL,timeout=5,shell=False,check=False)
+        except (OSError,subprocess.TimeoutExpired) as exc:
+            return {"available":False,"dry_run":False,"changed":False,
+                    "reason":f"Could not identify the current Windows user ({type(exc).__name__})"}
+        user=identity.stdout.decode("utf-8",errors="replace").strip() if identity.returncode==0 else ""
+        if not user or len(user)>256 or any(ord(ch)<32 for ch in user):
+            return {"available":False,"dry_run":False,"changed":False,
+                    "reason":"Could not identify a safe current Windows user name"}
+        icacls=shutil.which("icacls.exe") or shutil.which("icacls")
+        if not icacls:
+            return {"available":False,"dry_run":False,"changed":False,"reason":"icacls was not found"}
+        results=[]
+        for path in targets:
+            try:
+                result=subprocess.run([icacls,str(path),"/grant:r",f"{user}:(OI)(CI)F","/T","/C"],
+                                      stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL,timeout=60,shell=False,check=False)
+            except (OSError,subprocess.TimeoutExpired) as exc:
+                results.append({"path":str(path),"available":False,"reason":type(exc).__name__})
+                continue
+            results.append({"path":str(path),"available":result.returncode==0,
+                            "reason":None if result.returncode==0 else "icacls failed; output suppressed"})
+    else:
+        results=[]
+        for root in targets:
+            candidates=[root]
+            for current,dirs,files in os.walk(root,followlinks=False):
+                base=Path(current)
+                dirs[:]=[name for name in dirs if not (base/name).is_symlink()]
+                candidates.extend(base/name for name in files if not (base/name).is_symlink())
+            failed=0
+            for path in candidates:
+                try:
+                    mode=stat.S_IMODE(path.stat(follow_symlinks=False).st_mode)
+                    path.chmod(mode & 0o700,follow_symlinks=False)
+                except (OSError,NotImplementedError):
+                    failed+=1
+            results.append({"path":str(root),"available":failed==0,
+                            "reason":None if failed==0 else f"Could not update permissions on {failed} entries"})
+    success=all(row["available"] for row in results)
+    return {"available":success,"dry_run":False,"changed":success,
+            "paths":results,"reason":None if success else "One or more settings directories could not be updated"}
 
 
 def _redact(value: Any, key: str) -> str:

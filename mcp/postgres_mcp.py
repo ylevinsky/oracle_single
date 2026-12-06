@@ -95,6 +95,7 @@ _CORE_TOOLS = {
     "rds_endpoints_from_terraform_state",
     "cursor_agent_cli",
     "search_cursor_plugin_config",
+    "enforce_cursor_permissions",
     "inspect_mcp_processes",
     "kill_postgres_mcp",
     "current_local_date",
@@ -627,10 +628,11 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from local_tools import run as run_local
 
         return run_local(spec.name, args)
-    if spec.name == "search_cursor_plugin_config":
-        from cursor_config_tools import search
+    if spec.name in {"search_cursor_plugin_config", "enforce_cursor_permissions"}:
+        from cursor_config_tools import enforce_cursor_permissions, search
 
-        return search(args)
+        return {"search_cursor_plugin_config": search,
+                "enforce_cursor_permissions": enforce_cursor_permissions}[spec.name](args)
     if spec.name == "inspect_mcp_processes":
         from windows_process_tools import inspect_mcp_processes
 

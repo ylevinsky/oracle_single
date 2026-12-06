@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Two hundred eighty-six contracts dispatch
+arguments against the source JSON Schemas. Two hundred eighty-seven contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -26,8 +26,9 @@ availability checks through the Metrics API, and tenant-scoped duplicate
 detection with optional bounded vector-neighbor review and confirmation-gated
 soft archival, and a command runner that requires explicit confirmation, bounds
 execution time and returned output, and redacts common credential patterns, plus
-Cursor Agent CLI inspection and bounded bundle-file searches, and read-only Cursor
-configuration scanning with SQLite support and credential redaction, plus
+Cursor Agent CLI inspection and bounded bundle-file searches, read-only Cursor
+configuration scanning with SQLite support and credential redaction, plus Cursor
+settings permission enforcement with a dry-run preview and current-user access grant, plus
 read-only Windows MCP process inspection with Security-log attribution limits and
 targeted termination of other local `postgres_mcp.py` processes, and
 tenant-scoped graph extraction/backfill with exact-evidence validation, including

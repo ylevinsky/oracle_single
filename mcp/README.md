@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred contracts dispatch
+arguments against the source JSON Schemas. Three hundred two contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -146,6 +146,8 @@ launchd state on macOS, returning sanitized paths, arguments, run counts, and th
 source trees for connectivity checks and retry settings without claiming current service health.
 `install_local_postgres_watchdog` previews by default and requires both `dry_run=false` and
 `confirm=true`; it installs a user LaunchAgent that records only `pg_isready` status every 60 seconds.
+`add_db_entry` and `remove_db_entry` edit a selected database resource map with a dry-run preview,
+explicit confirmation, atomic file replacement, and credential redaction in returned details.
 `check_rds_dr_replica_overrides` statically compares selected fields in paired primary and DR RDS
 records from local infrastructure data or a repository Git revision; it reports differences without
 asserting which side is correct.

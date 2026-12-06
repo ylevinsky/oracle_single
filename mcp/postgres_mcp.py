@@ -119,6 +119,8 @@ _CORE_TOOLS = {
     "mem0_search",
     "check_metric_exists",
     "check_instance_consistency",
+    "add_db_entry",
+    "remove_db_entry",
     "remove_skill_links",
     "sync_global_skill",
     "sync_profile_skills",
@@ -504,6 +506,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                  "find_db_instance_references":find_db_instance_references,"check_rds_dr_replica_overrides":check_rds_dr_replica_overrides,
                  "check_instance_consistency":check_instance_consistency}[spec.name]
         return handler(args)
+    if spec.name in {"add_db_entry", "remove_db_entry"}:
+        from database_registry_write_tools import add_db_entry, remove_db_entry
+
+        return {"add_db_entry": add_db_entry, "remove_db_entry": remove_db_entry}[spec.name](args)
     if spec.name in {"mem0_add", "mem0_search"}:
         from mem0_tools import run as run_mem0
 

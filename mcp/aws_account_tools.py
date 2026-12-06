@@ -590,7 +590,7 @@ def check_rds_drift(args: dict[str, Any]) -> dict[str, Any]:
             provider=re.search(r'(?m)^\s*provider\s*=\s*aws\.([A-Za-z0-9_-]+)',body)
             region=provider_regions.get(provider.group(1) if provider else "")
             if identifier and region:
-                item={"identifier":identifier,"region":region,"file":str(path),"resource":label}
+                item={"identifier":identifier,"region":region,"file":str(path),"resource":label,"_block_body":body}
                 for attr in ("instance_class","allocated_storage","storage_type","iops","multi_az","engine_version",
                              "backup_retention_period","publicly_accessible","deletion_protection","storage_encrypted"):
                     parsed=value(attr)
@@ -608,6 +608,8 @@ def check_rds_drift(args: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(selected,list) or len(selected)>len(fields) or any(name not in fields for name in selected):
         raise ValueError("parameters contains an unsupported RDS drift field")
     allowed={str(item) for item in (args.get("approve_downgrades") or [])}; results=[]
+    terraform=shutil.which("terraform") or shutil.which("tofu")
+    planned_edits=[]
     for config in configurations[:100]:
         payload,error=_run(aws,["rds","describe-db-instances","--db-instance-identifier",config["identifier"]],
                            profile,config["region"],45)
@@ -621,6 +623,32 @@ def check_rds_drift(args: dict[str, Any]) -> dict[str, Any]:
             continue
         actual=rows[0]; pending=actual.get("PendingModifiedValues")
         if not isinstance(pending,dict): pending={}
+        state_values={}; state_error=None
+        if args.get("check_state"):
+            if not terraform:
+                state_error="Terraform or OpenTofu CLI was not found"
+            else:
+                address="aws_db_instance."+config["resource"]
+                try:
+                    state_result=subprocess.run([terraform,"state","show","-no-color",address],
+                        cwd=str(Path(config["file"]).parent),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,timeout=30,shell=False,check=False)
+                    if state_result.returncode:
+                        state_error="Terraform state entry was unavailable"
+                    elif len(state_result.stdout)>500_000:
+                        state_error="Terraform state response exceeded the size limit"
+                    else:
+                        state_text=state_result.stdout.decode("utf-8",errors="replace")
+                        for attr,field in fields.items():
+                            found=re.search(r"(?m)^\s*"+re.escape(attr)+r"\s*=\s*(.+?)\s*$",state_text)
+                            if found:
+                                raw=found.group(1).strip().strip('"')
+                                if raw in {"true","false"}: state_values[attr]=raw=="true"
+                                else:
+                                    try: state_values[attr]=int(raw)
+                                    except ValueError: state_values[attr]=raw
+                except (OSError,subprocess.TimeoutExpired) as exc:
+                    state_error=type(exc).__name__
         drift=[]
         for name in selected:
             if name not in config: continue
@@ -637,20 +665,73 @@ def check_rds_drift(args: dict[str, Any]) -> dict[str, Any]:
             downgrade=isinstance(live,(int,float)) and isinstance(wanted_value,(int,float)) and live<wanted_value
             approved=name in allowed or config["identifier"]+":"+name in allowed
             difference={"parameter":name,"terraform_value":wanted_value,"aws_value":live,"converging":converging}
+            if args.get("check_state"):
+                state_value=state_values.get(name)
+                difference["terraform_state_value"]=state_value
+                difference["state_matches_aws"]=state_value==live if name in state_values else None
             if args.get("fix"):
                 difference["proposed_terraform_value"]=live
                 difference["fix_blocked_by_downgrade_gate"]=bool(downgrade and not approved)
+                if not downgrade or approved:
+                    hcl_value=json.dumps(live) if isinstance(live,str) else str(live).lower() if isinstance(live,bool) else str(live)
+                    replacement,count=re.subn(r"(?m)^(\s*"+re.escape(name)+r"\s*=\s*)(?:\"[^\"]*\"|[0-9]+|true|false)(\s*(?:#.*)?)$",
+                                               lambda match:match.group(1)+hcl_value+match.group(2),
+                                               config["_block_body"],count=1)
+                    if count:
+                        planned_edits.append({"file":config["file"],"resource":config["resource"],
+                                              "attribute":name,"body_before":config["_block_body"],
+                                              "body_after":replacement})
             drift.append(difference)
-        results.append({"identifier":config["identifier"],"region":config["region"],"file":config["file"],
-                        "available":True,"drift_count":len(drift),"drift":drift})
+        row={"identifier":config["identifier"],"region":config["region"],"file":config["file"],
+             "available":True,"drift_count":len(drift),"drift":drift}
+        if args.get("check_state"): row["terraform_state_error"]=state_error
+        results.append(row)
     fix=bool(args.get("fix"))
+    dry_run=bool(args.get("dry_run",True)); confirmed=bool(args.get("confirm",False))
+    applied_files=[]; edit_errors=[]
+    if fix and not dry_run and confirmed and planned_edits:
+        updated={}
+        for edit in planned_edits:
+            filename=edit["file"]
+            if filename not in updated:
+                target=Path(filename)
+                if target.is_symlink():
+                    edit_errors.append({"file":filename,"reason":"symbolic links cannot be edited"}); continue
+                try: updated[filename]=target.read_text(encoding="utf-8")
+                except (OSError,UnicodeError):
+                    edit_errors.append({"file":filename,"reason":"file could not be read"}); continue
+            current=updated.get(filename)
+            if current is None: continue
+            if current.count(edit["body_before"])!=1:
+                edit_errors.append({"file":filename,"reason":"Terraform block changed since the comparison"}); continue
+            updated[filename]=current.replace(edit["body_before"],edit["body_after"],1)
+        if not edit_errors and updated:
+            backups={filename:Path(filename).read_bytes() for filename in updated}
+            written=[]
+            try:
+                import tempfile
+                for filename,content in updated.items():
+                    target=Path(filename); mode=target.stat().st_mode
+                    with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",newline="",delete=False,
+                                                     dir=str(target.parent),prefix=".codex-drift-") as stream:
+                        temp_name=stream.name
+                        stream.write(content)
+                    os.chmod(temp_name,mode)
+                    os.replace(temp_name,filename); written.append(filename)
+                applied_files=written
+            except OSError as exc:
+                edit_errors.append({"reason":type(exc).__name__})
+                for filename in reversed(written):
+                    try: Path(filename).write_bytes(backups[filename])
+                    except OSError: edit_errors.append({"file":filename,"reason":"rollback failed"})
     return {"available":any(item.get("available") for item in results),"project_name":project,"profile":profile,
             "terraform_instances":len(configurations),"checked_instances":len(results),"results":results,
             "check_state_requested":bool(args.get("check_state",False)),"fix_requested":fix,
-            "dry_run":bool(args.get("dry_run",True)),
-            "confirm_required":fix and (bool(args.get("dry_run",True)) or not bool(args.get("confirm",False))),
-            "fixes_applied":False if fix else None,
-            "note":"Only literal Terraform attributes are compared. Proposed fixes show live values but do not edit files."}
+            "dry_run":dry_run,"confirm_required":fix and (dry_run or not confirmed),
+            "fixes_applied":bool(applied_files) if fix and not dry_run and confirmed else False if fix else None,
+            "files_changed":applied_files,"edit_errors":edit_errors,
+            "proposed_edit_count":len(planned_edits) if fix else 0,
+            "note":"Only literal Terraform attributes are compared. Fixes require fix=true, dry_run=false, and confirm=true; numeric decreases require approve_downgrades."}
 
 
 def describe_rds_instances(args: dict[str, Any]) -> dict[str, Any]:

@@ -122,7 +122,9 @@ through the Support REST API and accepts only same-ticket continuation links.
 records from local infrastructure data or a repository Git revision; it reports differences without
 asserting which side is correct.
 check_rds_drift compares literal Terraform DB instance attributes with live RDS values and returns
-gated correction proposals; computed expressions are skipped and files are not edited.
+gated correction proposals and can compare Terraform state. It previews literal corrections by
+default; applying them requires fix, confirm, and dry_run=false, while numeric decreases require
+explicit approval.
 `capture_aws_rds_primary_flags` resolves literal commercial AWS Regions and DB parameter group names
 from production Terraform resources, excludes read replicas, and reads three PostgreSQL replication
 settings through the AWS CLI.

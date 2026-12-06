@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred nine contracts dispatch
+arguments against the source JSON Schemas. Three hundred ten contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -125,6 +125,9 @@ that Env0 marks sensitive or whose names resemble credentials.
 it returns the name signals used and supports explicit excluded and always-include lists.
 `list_env0_db_not_approved` lists database-like environments whose latest deployment is waiting for
 approval, with optional deployer and environment exclusion filters.
+`check_env0_deployment_gates` evaluates a deployment's status, structured plan, reviewer approvals,
+and optionally its current live environment/project match; it reports readiness without approving
+or applying the deployment.
 `fix_brew_path_shadow` finds earlier PATH entries hiding executables installed by a Homebrew formula;
 it previews by default, and moving the shadowing files to adjacent backup names requires confirmation.
 `list_organization_ec2_instances` lists bounded EC2 instance metadata for one explicitly

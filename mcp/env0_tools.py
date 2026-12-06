@@ -907,3 +907,122 @@ def list_env0_db_not_approved(args: dict[str,Any]) -> dict[str,Any]:
                 "note":"Database-like classification uses environment/project/blueprint/workspace or variable names; approval status comes from the latest deployment log."}
     except RuntimeError as exc:
         return {"available":False,"deployments":[],"reason":str(exc)}
+
+
+def check_env0_deployment_gates(args: dict[str,Any]) -> dict[str,Any]:
+    """Evaluate read-only plan readiness gates for one Env0 deployment."""
+    deployment_id=str(args.get("deployment_id") or "").strip()
+    environment_id=str(args.get("environment_id") or "").strip()
+    supplied_url=str(args.get("url") or "").strip()
+    if supplied_url:
+        parsed=urlsplit(supplied_url)
+        if parsed.scheme!="https" or not parsed.hostname or not (parsed.hostname=="env0.com" or parsed.hostname.endswith(".env0.com")):
+            raise ValueError("url must be an Env0 HTTPS URL")
+        if not deployment_id:
+            match=re.search(r"(?:^|/)deployments/([A-Za-z0-9_-]{1,256})(?:/|$)",parsed.path)
+            if match:
+                deployment_id=match.group(1)
+        if not environment_id:
+            match=re.search(r"(?:^|/)environments/([A-Za-z0-9_-]{1,256})(?:/|$)",parsed.path)
+            if match:
+                environment_id=match.group(1)
+    for name,value in (("deployment_id",deployment_id),("environment_id",environment_id),
+                       ("project_id",str(args.get("project_id") or "").strip())):
+        if value and not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",value):
+            raise ValueError(f"{name} contains unsupported characters")
+    if not deployment_id and not environment_id:
+        return {"available":False,"ready":False,"gates":[],
+                "reason":"Provide a deployment ID or environment ID/URL"}
+    base,auth=_env0_auth()
+    if not base or not auth:
+        return {"available":False,"ready":False,"gates":[],
+                "reason":"Set ENV0_API_KEY and ENV0_API_SECRET to use the Env0 API"}
+    try:
+        environment=None
+        if not deployment_id:
+            environment=_api_get(base,"/environments/"+quote(environment_id,safe=""),{},auth)
+            if isinstance(environment,dict) and isinstance(environment.get("environment"),dict):
+                environment=environment["environment"]
+            if not isinstance(environment,dict):
+                return {"available":False,"ready":False,"gates":[],
+                        "reason":"Env0 returned an unexpected environment record"}
+            deployment_id=str(environment.get("latestDeploymentLogId") or "")
+            if not deployment_id:
+                return {"available":True,"ready":False,"environment_id":environment_id,
+                        "gates":[{"name":"latest_deployment","passed":False,
+                                  "reason":"Environment has no latest deployment log"}]}
+        deployment=_env0_deployment_record(base,auth,deployment_id)
+        environment_id=environment_id or str(deployment.get("environmentId") or "")
+        actual_project=str(deployment.get("projectId") or "")
+        requested_project=str(args.get("project_id") or "").strip()
+        status=str(deployment.get("status") or "").upper().replace(" ","_")
+        ready_statuses={"SUCCESS","WAITING_FOR_USER"}
+        gates=[{"name":"deployment_status","passed":status in ready_statuses,
+                "observed":status or None,"reason":None if status in ready_statuses else
+                "Deployment plan is not in a completed or approval-ready state"}]
+        if requested_project:
+            gates.append({"name":"project_match","passed":actual_project==requested_project,
+                          "expected":requested_project,"observed":actual_project or None,
+                          "reason":None if actual_project==requested_project else "Deployment project does not match the requested project"})
+        plan=deployment.get("plan") if isinstance(deployment.get("plan"),dict) else None
+        resource_changes=(plan.get("resourceChanges") or plan.get("resource_changes")) if plan else None
+        if isinstance(resource_changes,list):
+            destructive=[]
+            for resource in resource_changes[:1000]:
+                if not isinstance(resource,dict):
+                    continue
+                action=resource.get("action")
+                action_values=[action] if isinstance(action,str) else action if isinstance(action,list) else []
+                normalized={str(value).casefold() for value in action_values}
+                if normalized & {"delete","destroy","recreate","replace"}:
+                    destructive.append({key:_safe_env0_value(resource.get(source),key) for key,source in
+                                        (("address","path"),("name","name"),("type","type"),("action","action"))
+                                        if resource.get(source) is not None})
+            gates.append({"name":"plan_available","passed":True,"resource_change_count":len(resource_changes)})
+            gates.append({"name":"no_unreviewed_destroy","passed":not destructive,
+                          "destructive_resources":destructive[:100],
+                          "reason":None if not destructive else "Plan contains destructive resource actions; review them before approval"})
+        else:
+            gates.append({"name":"plan_available","passed":False,
+                          "reason":"Deployment record contains no structured resource change plan"})
+        reviewers=deployment.get("reviewers") if isinstance(deployment.get("reviewers"),list) else []
+        reviewers_users=deployment.get("reviewersUsers") if isinstance(deployment.get("reviewersUsers"),list) else []
+        pending_review=[]
+        for item in [*reviewers,*reviewers_users]:
+            if not isinstance(item,dict) or str(item.get("action") or "").casefold() in {"approved","cancelled"}:
+                continue
+            user=item.get("user") if isinstance(item.get("user"),dict) else {}
+            pending_review.append({key:value for key,value in {
+                "user_id":item.get("userId") or user.get("user_id"),
+                "email":user.get("email"),"action":item.get("action")}.items() if value is not None})
+        gates.append({"name":"approval_complete","passed":not pending_review,
+                      "pending_reviewers":pending_review[:100],
+                      "reason":None if not pending_review else "One or more configured reviewers have not approved"})
+        compare_live=bool(args.get("compare_live",True))
+        if compare_live:
+            if not environment_id:
+                gates.append({"name":"live_environment_match","passed":False,
+                              "reason":"Deployment record has no environment ID to compare"})
+            else:
+                environment=_api_get(base,"/environments/"+quote(environment_id,safe=""),{},auth)
+                if isinstance(environment,dict) and isinstance(environment.get("environment"),dict):
+                    environment=environment["environment"]
+                if not isinstance(environment,dict):
+                    gates.append({"name":"live_environment_match","passed":False,
+                                  "reason":"Env0 returned an unexpected live environment record"})
+                else:
+                    live_project=str(environment.get("projectId") or "")
+                    same_project=not actual_project or live_project==actual_project
+                    gates.append({"name":"live_environment_match","passed":same_project,
+                                  "environment_status":environment.get("status"),
+                                  "drift_status":environment.get("driftStatus"),
+                                  "project_id":live_project or None,
+                                  "reason":None if same_project else "Deployment project differs from the current live environment project"})
+        return {"available":True,"ready":all(gate.get("passed",False) for gate in gates),
+                "deployment_id":deployment_id,"environment_id":environment_id or None,
+                "project_id":actual_project or None,"deployment_type":deployment.get("type"),
+                "deployment_status":status,"compare_live":compare_live,"gates":gates,
+                "note":"Read-only gate assessment; it does not approve or apply a deployment."}
+    except RuntimeError as exc:
+        return {"available":False,"ready":False,"deployment_id":deployment_id or None,
+                "gates":[],"reason":str(exc)}

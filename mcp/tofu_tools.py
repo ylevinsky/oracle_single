@@ -298,3 +298,82 @@ def tofu_plan_consequences(args: dict[str, Any]) -> dict[str, Any]:
     if override_caps:
         result["warning"]="override_caps were not applied because the contract does not define their object fields"
     return result
+
+
+def tofu_provider_schema_probe(args: dict[str, Any]) -> dict[str, Any]:
+    providers=args.get("providers") or []
+    if not isinstance(providers,list) or not providers or len(providers)>30:
+        raise ValueError("providers must contain between 1 and 30 provider definitions")
+    normalized=[]
+    for item in providers:
+        if not isinstance(item,dict): raise ValueError("each provider must be an object")
+        source=str(item.get("source","")).strip()
+        version=str(item.get("version","")).strip()
+        if not re.fullmatch(r"(?:[A-Za-z0-9.-]+/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",source):
+            raise ValueError("provider source must be a valid namespace/type or hostname/namespace/type address")
+        if not version or len(version)>128 or any(char in version for char in ('"',"'","\\","\n","\r")):
+            raise ValueError("provider version must be a non-empty constraint without quotes or control characters")
+        normalized.append({"source":source,"version":version})
+    timeout=max(30,min(int(args.get("timeout_s",600)),3600))
+    executable=shutil.which("tofu") or shutil.which("terraform")
+    if not executable:
+        return {"available":False,"reason":"OpenTofu/Terraform CLI was not found"}
+    checks=args.get("checks") or []
+    if not isinstance(checks,list) or any(not isinstance(item,dict) for item in checks):
+        raise ValueError("checks must be a list of objects")
+    environment=os.environ.copy()
+    environment.update({"TF_INPUT":"0","TF_IN_AUTOMATION":"1"})
+    with tempfile.TemporaryDirectory(prefix="postgres_common_provider_probe_") as directory:
+        root=Path(directory)
+        required=[]
+        aliases=[]
+        for index,provider in enumerate(normalized):
+            alias=f"probe_{index}"
+            aliases.append(alias)
+            required.append(f"    {alias} = {{ source = {json.dumps(provider['source'])}, version = {json.dumps(provider['version'])} }}")
+        config="terraform {\n  required_providers {\n"+"\n".join(required)+"\n  }\n}\n"
+        (root/"main.tf").write_text(config,encoding="utf-8")
+        try:
+            initialized=subprocess.run(_command(executable,["init","-backend=false","-input=false","-no-color"]),
+                                       cwd=root,env=environment,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                                       timeout=timeout,shell=False,check=False)
+        except (OSError,subprocess.TimeoutExpired) as exc:
+            return {"available":False,"phase":"init","error_type":type(exc).__name__}
+        if initialized.returncode:
+            return {"available":False,"phase":"init","exit_code":initialized.returncode,
+                    "reason":"Provider installation failed; output suppressed"}
+        try:
+            probed=subprocess.run(_command(executable,["providers","schema","-json"]),cwd=root,env=environment,
+                                  capture_output=True,timeout=timeout,shell=False,check=False)
+        except (OSError,subprocess.TimeoutExpired) as exc:
+            return {"available":False,"phase":"schema","error_type":type(exc).__name__}
+        if probed.returncode:
+            return {"available":False,"phase":"schema","exit_code":probed.returncode,
+                    "reason":"Provider schema probe failed; output suppressed"}
+        try:
+            data=json.loads(probed.stdout)
+        except (json.JSONDecodeError,UnicodeDecodeError):
+            return {"available":False,"phase":"schema","reason":"Provider schema output was invalid JSON"}
+    schemas=data.get("provider_schemas",{}) if isinstance(data,dict) else {}
+    results=[]
+    for provider,alias in zip(normalized,aliases):
+        full_address=provider["source"]
+        candidates=[full_address]
+        if "/" not in full_address.split("/",1)[0]:
+            candidates.append("registry.opentofu.org/"+full_address)
+        schema_key=next((key for key in candidates if key in schemas),None)
+        schema=schemas.get(schema_key,{}) if schema_key else {}
+        resource_schemas=schema.get("resource_schemas",{}) if isinstance(schema,dict) else {}
+        data_schemas=schema.get("data_source_schemas",{}) if isinstance(schema,dict) else {}
+        results.append({"source":provider["source"],"version_constraint":provider["version"],
+                        "schema_found":bool(schema_key),"schema_key":schema_key,"configuration_alias":alias,
+                        "resource_types":sorted(resource_schemas) if isinstance(resource_schemas,dict) else [],
+                        "data_source_types":sorted(data_schemas) if isinstance(data_schemas,dict) else [],
+                        "provider_attributes":sorted((schema.get("provider") or {}).get("block",{}).get("attributes",{}))
+                        if isinstance(schema,dict) else []})
+    result={"available":True,"providers":results,"provider_count":len(results),
+            "checks_requested":len(checks),
+            "note":"Provider schemas were downloaded in a temporary backend-free directory; no managed infrastructure was queried."}
+    if checks:
+        result["warning"]="checks were not evaluated because the contract does not define their object fields"
+    return result

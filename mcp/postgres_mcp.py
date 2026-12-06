@@ -74,6 +74,7 @@ _CORE_TOOLS = {
     "lookup_ip_region",
     "confluence_read_page",
     "list_aws_account_regions",
+    "list_organization_ec2_instances",
     "describe_rds_instances",
     "get_rds_endpoint",
     "describe_elasticache_endpoints",
@@ -553,10 +554,11 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from confluence_tools import confluence_read_page
 
         return confluence_read_page(args)
-    if spec.name == "list_aws_account_regions":
-        from aws_account_tools import list_aws_account_regions
+    if spec.name in {"list_aws_account_regions", "list_organization_ec2_instances"}:
+        from aws_account_tools import list_aws_account_regions, list_organization_ec2_instances
 
-        return list_aws_account_regions(args)
+        return {"list_aws_account_regions": list_aws_account_regions,
+                "list_organization_ec2_instances": list_organization_ec2_instances}[spec.name](args)
     if spec.name in {"describe_rds_instances", "get_rds_endpoint", "describe_elasticache_endpoints",
                      "rds_postgresql_log_auth_failures"}:
         from aws_account_tools import (describe_elasticache_endpoints, describe_rds_instances,

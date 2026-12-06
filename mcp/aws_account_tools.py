@@ -194,6 +194,74 @@ def list_aws_account_regions(args: dict[str, Any]) -> dict[str, Any]:
             "account_id": account_id, "region_count": len(regions), "regions": regions}
 
 
+def list_organization_ec2_instances(args: dict[str, Any]) -> dict[str, Any]:
+    """List bounded EC2 metadata for one explicitly configured project profile."""
+    project_name = str(args["project_name"])
+    profile, region, error = _resolve_project(
+        project_name, str(args.get("profile") or ""), str(args.get("region") or ""))
+    if error:
+        return {"available": False, "project_name": project_name, "reason": error}
+    name_contains = str(args.get("name_contains") or "").strip()
+    if len(name_contains) > 128 or any(ord(char) < 32 for char in name_contains):
+        raise ValueError("name_contains must be at most 128 printable characters")
+    states = args.get("instance_states") or []
+    allowed_states = {"pending", "running", "shutting-down", "terminated", "stopping", "stopped"}
+    if not isinstance(states, list) or len(states) > 6 or any(
+            not isinstance(state, str) or state not in allowed_states for state in states):
+        raise ValueError("instance_states must contain valid EC2 states")
+    instance_id = str(args.get("describe_instance_id") or "").strip()
+    if instance_id and not re.fullmatch(r"i-[0-9a-fA-F]{8,17}", instance_id):
+        raise ValueError("describe_instance_id must be a valid EC2 instance ID")
+    aws = shutil.which("aws")
+    if not aws:
+        return {"available": False, "project_name": project_name, "profile": profile,
+                "region": region, "reason": "AWS CLI was not found"}
+    account_id, error, _ = _identity(aws, profile, region)
+    if error:
+        return {"available": False, "project_name": project_name, "profile": profile,
+                "region": region, "reason": error}
+    command = ["ec2", "describe-instances"]
+    filters = []
+    if instance_id:
+        filters.append("Name=instance-id,Values=" + instance_id)
+    if states:
+        filters.append("Name=instance-state-name,Values=" + ",".join(states))
+    if filters:
+        command.extend(["--filters", *filters])
+    payload, error = _run(aws, command, profile, region, 60)
+    if error:
+        return {"available": False, "project_name": project_name, "profile": profile,
+                "region": region, "account_id": account_id, "reason": error}
+    reservations = payload.get("Reservations")
+    if not isinstance(reservations, list):
+        return {"available": False, "project_name": project_name, "profile": profile,
+                "region": region, "reason": "AWS returned an unexpected EC2 instance list"}
+    instances = []
+    for reservation in reservations:
+        if not isinstance(reservation, dict):
+            continue
+        for item in reservation.get("Instances", []):
+            if not isinstance(item, dict):
+                continue
+            tags = item.get("Tags") if isinstance(item.get("Tags"), list) else []
+            name = next((tag.get("Value") for tag in tags
+                         if isinstance(tag, dict) and tag.get("Key") == "Name"), None)
+            if name_contains and (not isinstance(name, str) or name_contains.casefold() not in name.casefold()):
+                continue
+            instances.append({key: item[key] for key in (
+                "InstanceId", "InstanceType", "ImageId", "LaunchTime", "VpcId", "SubnetId",
+                "PrivateIpAddress", "PublicIpAddress", "Architecture", "PlatformDetails") if key in item}
+                | {"name": name, "state": (item.get("State") or {}).get("Name")
+                   if isinstance(item.get("State"), dict) else None})
+            if len(instances) > 500:
+                return {"available": False, "project_name": project_name, "profile": profile,
+                        "region": region, "account_id": account_id,
+                        "reason": "EC2 result exceeded the 500 instance safety limit; narrow the filters"}
+    instances.sort(key=lambda row: str(row.get("InstanceId") or ""))
+    return {"available": True, "project_name": project_name, "profile": profile, "region": region,
+            "account_id": account_id, "instance_count": len(instances), "instances": instances}
+
+
 def describe_rds_instances(args: dict[str, Any]) -> dict[str, Any]:
     project_name = str(args["project_name"])
     profile, region, error = _resolve_project(project_name, region_arg=str(args["region"]))

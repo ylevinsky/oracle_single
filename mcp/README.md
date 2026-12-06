@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Two hundred seventy-one contracts dispatch
+arguments against the source JSON Schemas. Two hundred seventy-two contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -109,6 +109,9 @@ base, keeps a recovery ref, then replaces the selected branch history with one c
 and time, and marks the result as approximate geolocation. `confluence_read_page` reads a page
 and optionally its child-page metadata from Confluence Cloud or Data Center over HTTPS, using
 environment credentials or a bounded local token file; returned page text is bounded and redacted.
+`list_organization_ec2_instances` lists bounded EC2 instance metadata for one explicitly
+configured project alias/profile and Region; optional state, Name substring, and instance ID
+filters narrow the result, and the response omits user data, credentials, and raw CLI errors.
 `list_aws_account_regions` reads the selected AWS account's Region opt-in state through the AWS
 CLI; configure project alias-to-profile mappings with `POSTGRES_COMMON_AWS_PROJECTS_JSON` or pass
 an explicit profile, and set its region through the profile or standard AWS region environment.

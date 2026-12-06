@@ -5,6 +5,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -106,3 +107,90 @@ def inspect_local_postgres_watchdog(args: dict[str, Any]) -> dict[str, Any]:
         watchdogs.append(row)
     return {"available": True, "watchdog_count": len(watchdogs), "watchdogs": watchdogs,
             "truncated": len(candidates) > 50}
+
+
+def install_local_postgres_watchdog(args: dict[str, Any]) -> dict[str, Any]:
+    """Install a user LaunchAgent that records bounded pg_isready status only."""
+    dry_run = bool(args.get("dry_run", True))
+    confirm = bool(args.get("confirm", False))
+    if not hasattr(os, "uname") or os.uname().sysname != "Darwin":
+        return {"available": False, "installed": False, "reason": "Local watchdog installation requires macOS launchd"}
+    launchctl = shutil.which("launchctl")
+    pg_isready = shutil.which("pg_isready")
+    if not launchctl or not pg_isready:
+        return {"available": False, "installed": False,
+                "reason": "Both launchctl and pg_isready must be available"}
+    home = Path.home()
+    app_dir = home / "Library" / "Application Support" / "oracle-single"
+    agents_dir = home / "Library" / "LaunchAgents"
+    script_path = app_dir / "postgres-watchdog.py"
+    plist_path = agents_dir / "com.oracle-single.postgres-watchdog.plist"
+    plan = {"available": True, "installed": False, "dry_run": dry_run,
+            "confirmation_required": True, "confirm": confirm,
+            "interval_seconds": 60, "probe": Path(pg_isready).name,
+            "script": "[USER_HOME]/Library/Application Support/oracle-single/postgres-watchdog.py",
+            "launch_agent": "[USER_HOME]/Library/LaunchAgents/com.oracle-single.postgres-watchdog.plist"}
+    if dry_run or not confirm:
+        plan["reason"] = "Set dry_run=false and confirm=true to install the user LaunchAgent"
+        return plan
+    if script_path.exists() or plist_path.exists():
+        plan["reason"] = "An installation file already exists; refusing to overwrite it"
+        return plan
+    uid = os.getuid()
+    log_path = app_dir / "postgres-watchdog.log"
+    monitor_source = (
+        "from datetime import datetime, timezone\n"
+        "from pathlib import Path\n"
+        "import subprocess\n"
+        f"probe = {pg_isready!r}\n"
+        f"log_path = Path({str(log_path)!r})\n"
+        "try:\n"
+        "    result = subprocess.run([probe], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, "
+        "stderr=subprocess.DEVNULL, timeout=15, shell=False, check=False)\n"
+        "    state = 'ready' if result.returncode == 0 else f'not-ready ({result.returncode})'\n"
+        "except Exception as exc:\n"
+        "    state = f'probe-error ({type(exc).__name__})'\n"
+        "with log_path.open('a', encoding='utf-8') as stream:\n"
+        "    stream.write(f'{datetime.now(timezone.utc).isoformat()} {state}\\n')\n"
+    )
+    label = "com.oracle-single.postgres-watchdog"
+    agent = {
+        "Label": label,
+        "ProgramArguments": [sys.executable, str(script_path)],
+        "RunAtLoad": True,
+        "StartInterval": 60,
+        "StandardOutPath": str(app_dir / "launchd.out.log"),
+        "StandardErrorPath": str(app_dir / "launchd.err.log"),
+    }
+    created: list[Path] = []
+    try:
+        app_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        agents_dir.mkdir(parents=True, exist_ok=True)
+        script_path.write_text(monitor_source, encoding="utf-8")
+        os.chmod(script_path, 0o600)
+        created.append(script_path)
+        with plist_path.open("wb") as stream:
+            plistlib.dump(agent, stream, sort_keys=True)
+        os.chmod(plist_path, 0o600)
+        created.append(plist_path)
+    except OSError as exc:
+        for path in created:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        plan["reason"] = f"Could not write watchdog files ({type(exc).__name__})"
+        return plan
+    try:
+        result = subprocess.run([launchctl, "bootstrap", f"gui/{uid}", str(plist_path)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=20, shell=False, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        plan.update(installed=True, files_written=True,
+                    reason=f"Files were written, but launchd bootstrap was unavailable ({type(exc).__name__})")
+        return plan
+    plan.update(installed=result.returncode == 0, files_written=True,
+                loaded=result.returncode == 0)
+    if result.returncode != 0:
+        plan["reason"] = "Files were written, but launchd did not accept the bootstrap request"
+    return plan

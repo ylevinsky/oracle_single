@@ -114,6 +114,7 @@ _CORE_TOOLS = {
     "inspect_local_postgres_watchdog",
     "inspect_airflow_internet_gates",
     "inspect_airflow_postgres_gates",
+    "install_local_postgres_watchdog",
     "mem0_add",
     "mem0_search",
     "check_metric_exists",
@@ -486,6 +487,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from macos_watchdog_tools import inspect_local_postgres_watchdog
 
         return inspect_local_postgres_watchdog(args)
+    if spec.name == "install_local_postgres_watchdog":
+        from macos_watchdog_tools import install_local_postgres_watchdog
+
+        return install_local_postgres_watchdog(args)
     if spec.name in {"inspect_airflow_internet_gates", "inspect_airflow_postgres_gates"}:
         from airflow_gate_tools import inspect_airflow_internet_gates, inspect_airflow_postgres_gates
 

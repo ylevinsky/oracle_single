@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Two hundred ninety contracts dispatch
+arguments against the source JSON Schemas. Two hundred ninety-one contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -126,6 +126,9 @@ amount and unit for each period. `get_aws_support_case_communications` resolves 
 when needed and reads one bounded page of messages and attachment metadata without sending replies.
 `get_azure_support_ticket_communications` reads one paged set of Azure support ticket messages
 through the Support REST API and accepts only same-ticket continuation links.
+`get_gcp_support_case_comments` reads one bounded page of Google Cloud Support comments using an
+access token from GOOGLE_OAUTH_ACCESS_TOKEN or `gcloud auth print-access-token`; it can resolve a
+case by its exact display name and optionally returns selected case metadata.
 `check_rds_dr_replica_overrides` statically compares selected fields in paired primary and DR RDS
 records from local infrastructure data or a repository Git revision; it reports differences without
 asserting which side is correct.

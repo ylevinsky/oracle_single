@@ -87,6 +87,7 @@ _CORE_TOOLS = {
     "capture_aws_rds_primary_flags",
     "check_rds_drift",
     "get_azure_support_ticket_communications",
+    "get_gcp_support_case_comments",
     "capture_azure_flexible_primary_flags",
     "describe_rds_instances",
     "get_rds_endpoint",
@@ -617,6 +618,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from azure_tools import get_azure_support_ticket_communications
 
         return get_azure_support_ticket_communications(args)
+    if spec.name == "get_gcp_support_case_comments":
+        from gcp_support_tools import get_gcp_support_case_comments
+
+        return get_gcp_support_case_comments(args)
     if spec.name == "capture_azure_flexible_primary_flags":
         from azure_tools import capture_azure_flexible_primary_flags
 

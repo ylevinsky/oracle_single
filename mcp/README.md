@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred two contracts dispatch
+arguments against the source JSON Schemas. Three hundred three contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -148,6 +148,8 @@ source trees for connectivity checks and retry settings without claiming current
 `confirm=true`; it installs a user LaunchAgent that records only `pg_isready` status every 60 seconds.
 `add_db_entry` and `remove_db_entry` edit a selected database resource map with a dry-run preview,
 explicit confirmation, atomic file replacement, and credential redaction in returned details.
+`hermes_cli_run` previews by default, runs argv without a shell, redacts output, and retries only
+recognized harmless option aliases or transient failures within the requested attempt/time limits.
 `check_rds_dr_replica_overrides` statically compares selected fields in paired primary and DR RDS
 records from local infrastructure data or a repository Git revision; it reports differences without
 asserting which side is correct.

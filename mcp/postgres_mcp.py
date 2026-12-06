@@ -106,6 +106,7 @@ _CORE_TOOLS = {
     "embed_service",
     "evaluation_score",
     "hermes_mem0_backend_check",
+    "hermes_cli_run",
     "hermes_profile",
     "hermes_update",
     "hermes_desktop_rebuild",
@@ -477,6 +478,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from hermes_update_tools import hermes_update
 
         return hermes_update(args)
+    if spec.name == "hermes_cli_run":
+        from hermes_cli_tools import hermes_cli_run
+
+        return hermes_cli_run(args)
     if spec.name == "hermes_desktop_rebuild":
         from hermes_desktop_tools import hermes_desktop_rebuild
 

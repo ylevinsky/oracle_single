@@ -106,6 +106,7 @@ _CORE_TOOLS = {
     "embed_service",
     "evaluation_score",
     "hermes_mem0_backend_check",
+    "hermes_profile",
     "mem0_add",
     "mem0_search",
     "check_metric_exists",
@@ -458,6 +459,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from hermes_backup_tools import run as run_hermes_backup
 
         return run_hermes_backup(args)
+    if spec.name == "hermes_profile":
+        from hermes_profile_tools import hermes_profile
+
+        return hermes_profile(args)
     if spec.name in {"list_db_entries", "list_db_info_entries", "db_entry_schema", "check_db_info_registration", "find_db_instance_references", "check_instance_consistency", "check_rds_dr_replica_overrides"}:
         from database_registry_tools import check_db_info_registration, check_instance_consistency, check_rds_dr_replica_overrides, db_entry_schema, find_db_instance_references, list_db_entries, list_db_info_entries
 

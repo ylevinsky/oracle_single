@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred fifteen contracts dispatch
+arguments against the source JSON Schemas. Three hundred sixteen contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -143,6 +143,9 @@ instances/clusters, and optional EBS volumes. It never changes keys or resource 
 `POSTGRES_COMMON_SUBREGION_PATHS_JSON` (or `subregions/<name>` and `regions/<name>` paths), checks
 GitHub status checks, and defaults to dry run. A confirmed apply requires per-subregion approval and
 dispatches `POSTGRES_COMMON_SUBREGION_DEPLOY_WORKFLOW`, with bounded run polling.
+`claude_plugin_install` reports the installed state of `git-oracle-agent@git-agent`; installation
+adds this repository's local marketplace at user scope and requires `action=install`, `dry_run=false`,
+and `confirm=true`. An already installed but disabled plugin is explicitly enabled at its existing scope.
 `fix_brew_path_shadow` finds earlier PATH entries hiding executables installed by a Homebrew formula;
 it previews by default, and moving the shadowing files to adjacent backup names requires confirmation.
 `list_organization_ec2_instances` lists bounded EC2 instance metadata for one explicitly

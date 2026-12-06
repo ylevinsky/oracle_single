@@ -110,6 +110,7 @@ _CORE_TOOLS = {
     "check_iops_feasibility",
     "check_kms_key_usage",
     "check_pr_subregion_influence_and_apply",
+    "claude_plugin_install",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -519,6 +520,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from pr_subregion_tools import check_pr_subregion_influence_and_apply
 
         return check_pr_subregion_influence_and_apply(args)
+    if spec.name == "claude_plugin_install":
+        from claude_plugin_tools import claude_plugin_install
+
+        return claude_plugin_install(args)
     if spec.name == "fix_brew_path_shadow":
         from brew_tools import fix_brew_path_shadow
 

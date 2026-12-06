@@ -807,3 +807,103 @@ def list_env0_db_drifted(args: dict[str,Any]) -> dict[str,Any]:
                 "note":"Database-like classification uses environment, project, blueprint, workspace, and variable names; match_signals show the source."}
     except RuntimeError as exc:
         return {"available":False,"environments":[],"reason":str(exc)}
+
+
+def list_env0_db_not_approved(args: dict[str,Any]) -> dict[str,Any]:
+    """List database-like Env0 environments with a deployment waiting for approval."""
+    organization=str(args.get("organization_id") or os.environ.get("ENV0_ORGANIZATION_ID","")).strip()
+    if not organization or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",organization):
+        return {"available":False,"deployments":[],
+                "reason":"Provide a valid organization_id or set ENV0_ORGANIZATION_ID"}
+    deployers=args.get("deployers") or []
+    if not isinstance(deployers,list) or len(deployers)>200 or any(
+            not isinstance(item,str) or not item.strip() or len(item)>256 or any(ord(ch)<32 for ch in item)
+            for item in deployers):
+        raise ValueError("deployers must contain at most 200 non-empty user IDs, emails, or names")
+    deployer_filters=[value.casefold() for value in deployers]
+    excluded=args.get("exclude_environments") or []
+    if not isinstance(excluded,list) or len(excluded)>500 or any(
+            not isinstance(item,str) or not item.strip() or len(item)>256 or any(ord(ch)<32 for ch in item)
+            for item in excluded):
+        raise ValueError("exclude_environments must contain at most 500 names or IDs")
+    excluded_keys={value.casefold() for value in excluded}
+    include_excluded=bool(args.get("include_excluded",False))
+    base,auth=_env0_auth()
+    if not base or not auth:
+        return {"available":False,"deployments":[],
+                "reason":"Set ENV0_API_KEY and ENV0_API_SECRET to use the Env0 API"}
+    environments=[]
+    try:
+        offset=0
+        while len(environments)<500:
+            page_size=min(100,500-len(environments))
+            page=_rows(_api_get(base,"/environments",{"organizationId":organization,
+                                                       "limit":str(page_size),"offset":str(offset)},auth),"environments")
+            if not page:
+                break
+            environments.extend(page)
+            offset+=len(page)
+            if len(page)<page_size:
+                break
+        pending=[]
+        for env in environments:
+            env_id=str(env.get("id") or "")
+            name=str(env.get("name") or "")
+            latest=env.get("latestDeploymentLog") if isinstance(env.get("latestDeploymentLog"),dict) else {}
+            custom=latest.get("customEnv0EnvironmentVariables") if isinstance(latest.get("customEnv0EnvironmentVariables"),dict) else {}
+            project_name=str(env.get("projectName") or custom.get("projectName") or "")
+            blueprint_name=str(env.get("blueprintName") or latest.get("blueprintName") or custom.get("templateName") or "")
+            if not any(_DB_ENV_RE.search(value) for value in (name,project_name,blueprint_name,str(env.get("workspaceName") or ""))):
+                variables=env.get("variables")
+                if not isinstance(variables,list) or not any(
+                        isinstance(variable,dict) and _DB_ENV_RE.search(str(variable.get("name") or ""))
+                        for variable in variables[:300]):
+                    continue
+            id_and_name={env_id.casefold(),name.casefold()}
+            excluded_match=bool(id_and_name & excluded_keys)
+            if excluded_match and not include_excluded:
+                continue
+            status=str(latest.get("status") or env.get("status") or "").upper().replace(" ","_")
+            if status not in {"WAITING_FOR_USER","WAITING_FOR_APPROVAL"}:
+                continue
+            reviewers=latest.get("reviewers") if isinstance(latest.get("reviewers"),list) else []
+            reviewers_users=latest.get("reviewersUsers") if isinstance(latest.get("reviewersUsers"),list) else []
+            has_pending_review=any(
+                not isinstance(item,dict) or str(item.get("action") or "").casefold() not in {"approved","cancelled"}
+                for item in reviewers
+            ) or any(
+                not isinstance(item,dict) or str(item.get("action") or "").casefold() not in {"approved","cancelled"}
+                for item in reviewers_users
+            )
+            if not (bool(env.get("requiresApproval")) or has_pending_review):
+                continue
+            actor_fields=[str(latest.get(key) or "") for key in
+                          ("startedBy","deployerUserId","deployerEmail","startedByEmail","deployerName")]
+            actor_fields.extend(str(custom.get(key) or "") for key in ("deployerName","deployerUserId","deployerEmail"))
+            if deployer_filters and not any(
+                    needle in candidate.casefold() for needle in deployer_filters for candidate in actor_fields if candidate):
+                continue
+            pending.append({key:value for key,value in {
+                "deployment_id":latest.get("id") or env.get("latestDeploymentLogId"),
+                "environment_id":env_id or None,"environment_name":name or None,
+                "project_id":env.get("projectId"),"project_name":project_name or None,
+                "blueprint_id":env.get("blueprintId") or env.get("templateId"),
+                "blueprint_name":blueprint_name or None,"status":status,
+                "deployer":next((candidate for candidate in actor_fields if candidate),None),
+                "started_at":latest.get("startedAt") or latest.get("createdAt"),
+                "requires_approval":bool(env.get("requiresApproval")),
+                "pending_reviewers":[{key:value for key,value in {
+                    "user_id":item.get("userId") or (item.get("user") or {}).get("user_id") if isinstance(item.get("user") or {},dict) else item.get("userId"),
+                    "email":((item.get("user") or {}).get("email") if isinstance(item.get("user") or {},dict) else None),
+                    "action":item.get("action")}.items() if value is not None}
+                    for item in reviewers+reviewers_users if isinstance(item,dict)
+                    and str(item.get("action") or "").casefold() not in {"approved","cancelled"}][:100],
+                "excluded_match":excluded_match}.items() if value is not None})
+        pending.sort(key=lambda row:str(row.get("started_at") or ""),reverse=True)
+        return {"available":True,"organization_id":organization,"environment_count":len(environments),
+                "deployment_count":len(pending),"deployments":pending,
+                "filters":{"deployers":deployers,"exclude_environments":excluded,
+                           "include_excluded":include_excluded},"truncated":len(environments)>=500,
+                "note":"Database-like classification uses environment/project/blueprint/workspace or variable names; approval status comes from the latest deployment log."}
+    except RuntimeError as exc:
+        return {"available":False,"deployments":[],"reason":str(exc)}

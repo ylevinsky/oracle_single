@@ -96,6 +96,7 @@ _CORE_TOOLS = {
     "cursor_agent_cli",
     "search_cursor_plugin_config",
     "enforce_cursor_permissions",
+    "env0_my_running_deployments",
     "inspect_mcp_processes",
     "kill_postgres_mcp",
     "current_local_date",
@@ -438,6 +439,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from local_link_tools import ensure_service_deployer_config_link
 
         return ensure_service_deployer_config_link(args)
+    if spec.name == "env0_my_running_deployments":
+        from env0_tools import env0_my_running_deployments
+
+        return env0_my_running_deployments(args)
     if spec.name == "backup_hermes_sqlite":
         from hermes_backup_tools import run as run_hermes_backup
 

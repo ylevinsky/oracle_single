@@ -78,6 +78,7 @@ _CORE_TOOLS = {
     "get_rds_endpoint",
     "describe_elasticache_endpoints",
     "rds_postgresql_log_auth_failures",
+    "rds_endpoints_from_terraform_state",
     "cursor_agent_cli",
     "search_cursor_plugin_config",
     "inspect_mcp_processes",
@@ -565,6 +566,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                 "get_rds_endpoint": get_rds_endpoint,
                 "describe_elasticache_endpoints": describe_elasticache_endpoints,
                 "rds_postgresql_log_auth_failures": rds_postgresql_log_auth_failures}[spec.name](args)
+    if spec.name == "rds_endpoints_from_terraform_state":
+        from terraform_state_tools import rds_endpoints_from_terraform_state
+
+        return rds_endpoints_from_terraform_state(args)
     if spec.name in {"current_local_date", "file_text_extract", "extract_pdf_text", "local_file_copy", "local_file_create", "set_dotenv_variable", "remove_untracked_file",
                      "local_file_delete", "local_file_rename", "open_local_file"}:
         from local_tools import run as run_local

@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Two hundred seventy contracts dispatch
+arguments against the source JSON Schemas. Two hundred seventy-one contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -117,6 +117,10 @@ use the same profile mapping and return only selected non-secret fields; RDS ins
 honors its SSO auto-login option and suppresses CLI error output.
 `rds_postgresql_log_auth_failures` scans bounded recent PostgreSQL log portions for failed
 authentication involving the `root` role; it redacts matching lines and never returns raw CLI errors.
+`rds_endpoints_from_terraform_state` reads the selected Terraform workspace using `state pull`,
+but returns only endpoint metadata from RDS resource attributes, never raw state or output values.
+Set `POSTGRES_COMMON_TERRAFORM_DIR` to an initialized stack directory; `TF_WORKSPACE` is scoped to
+the tool process and the stored workspace selection is not changed.
 `uv_venv_rebuild` reports the selected project environment and can create or swap it with
 `uv`; replacement is confirmation-gated, keeps a timestamped backup, and restores it if
 creation fails. The dotenv editor preserves existing line endings and permissions, requires an explicit

@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Two hundred fifty-four contracts dispatch
+arguments against the source JSON Schemas. Two hundred fifty-five contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -92,6 +92,8 @@ GitHub CLI handlers retrieve pull request diffs and Actions job logs with reposi
 bounded output, literal filtering, and common secret redaction.
 Pull request creation and squash merge use the GitHub CLI and require explicit confirmation;
 creation will not push the head branch, and squash merge requests remote branch deletion.
+Authored open pull requests can be listed across selected repositories or an owner, with
+optional review-decision filters and bounded output.
 `uv_venv_rebuild` reports the selected project environment and can create or swap it with
 `uv`; replacement is confirmation-gated, keeps a timestamped backup, and restores it if
 creation fails. The dotenv editor preserves existing line endings and permissions, requires an explicit

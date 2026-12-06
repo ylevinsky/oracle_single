@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -195,3 +196,66 @@ def direct_squash_merge_pr(args: dict[str, Any]) -> dict[str, Any]:
                 "repo": repo, "pull_number": pull_number}
     return {"available": True, "changed": True, "repo": repo, "pull_number": pull_number,
             "merge_method": "squash", "delete_remote_branch": True, "result": output[:1000] or "accepted"}
+
+
+def list_open_authored_prs(args: dict[str, Any]) -> dict[str, Any]:
+    """List open PRs authored by the authenticated gh user, optionally by review state."""
+    approved_only = bool(args.get("approved_only", False))
+    not_approved_only = bool(args.get("not_approved_only", False))
+    if approved_only and not_approved_only:
+        raise ValueError("approved_only and not_approved_only cannot both be true")
+    limit = max(1, min(int(args.get("limit", 100)), 500))
+    repos = args.get("repos") or []
+    owner = str(args.get("owner") or "").strip()
+    if repos and owner:
+        raise ValueError("provide repos or owner, not both")
+    if repos:
+        selected = sorted({_repo(str(value).strip()) for value in repos})
+    elif owner:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", owner):
+            raise ValueError("owner must be a GitHub login or organization name")
+        code, output = _gh(["repo", "list", owner, "--json", "nameWithOwner", "--limit", "100"])
+        if code:
+            return {"available": False, "exit_code": code, "reason": output, "owner": owner}
+        try:
+            selected = [str(row["nameWithOwner"]) for row in json.loads(output)]
+        except (ValueError, TypeError, KeyError):
+            return {"available": False, "reason": "GitHub CLI returned invalid repository JSON", "owner": owner}
+    else:
+        selected = [""]
+
+    fields = "number,title,url,author,baseRefName,headRefName,reviewDecision,isDraft,updatedAt"
+    results = []
+    failures = []
+    per_repo = max(1, min(limit, 100))
+    for repo in selected[:100]:
+        command = ["pr", "list", "--state", "open", "--author", "@me", "--limit", str(per_repo), "--json", fields]
+        if repo:
+            command.extend(["--repo", _repo(repo)])
+        code, output = _gh(command)
+        if code:
+            failures.append({"repo": repo or None, "exit_code": code, "reason": output})
+            continue
+        try:
+            rows = json.loads(output)
+            if not isinstance(rows, list):
+                raise ValueError
+        except (ValueError, TypeError):
+            failures.append({"repo": repo or None, "reason": "GitHub CLI returned invalid pull request JSON"})
+            continue
+        for row in rows:
+            decision = str(row.get("reviewDecision") or "REVIEW_REQUIRED").upper()
+            if approved_only and decision != "APPROVED":
+                continue
+            if not_approved_only and decision == "APPROVED":
+                continue
+            row["repo"] = repo or (row.get("url", "").split("/")[3] + "/" + row.get("url", "").split("/")[4]
+                                   if len(row.get("url", "").split("/")) > 4 else None)
+            results.append(row)
+            if len(results) >= limit:
+                break
+        if len(results) >= limit:
+            break
+    return {"available": not failures or bool(results), "owner": owner or None,
+            "repositories_checked": len(selected[:100]), "count": len(results), "pull_requests": results,
+            "errors": failures, "truncated": len(results) >= limit or len(selected) > 100}

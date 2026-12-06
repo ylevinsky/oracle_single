@@ -107,6 +107,7 @@ _CORE_TOOLS = {
     "check_env0_deployment_gates",
     "check_env0_environment_gates_and_apply",
     "check_gcp_connection_headroom",
+    "check_iops_feasibility",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -504,6 +505,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from gcp_connection_tools import check_gcp_connection_headroom
 
         return check_gcp_connection_headroom(args)
+    if spec.name == "check_iops_feasibility":
+        from iops_feasibility_tools import check_iops_feasibility
+
+        return check_iops_feasibility(args)
     if spec.name == "fix_brew_path_shadow":
         from brew_tools import fix_brew_path_shadow
 

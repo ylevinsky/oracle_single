@@ -111,6 +111,7 @@ _CORE_TOOLS = {
     "check_kms_key_usage",
     "check_pr_subregion_influence_and_apply",
     "claude_plugin_install",
+    "cleanup_e2e_aws_staging_servers",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -524,6 +525,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from claude_plugin_tools import claude_plugin_install
 
         return claude_plugin_install(args)
+    if spec.name == "cleanup_e2e_aws_staging_servers":
+        from aws_staging_cleanup_tools import cleanup_e2e_aws_staging_servers
+
+        return cleanup_e2e_aws_staging_servers(args)
     if spec.name == "fix_brew_path_shadow":
         from brew_tools import fix_brew_path_shadow
 

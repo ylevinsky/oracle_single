@@ -108,6 +108,7 @@ _CORE_TOOLS = {
     "hermes_mem0_backend_check",
     "hermes_profile",
     "hermes_update",
+    "hermes_desktop_rebuild",
     "mem0_add",
     "mem0_search",
     "check_metric_exists",
@@ -468,6 +469,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from hermes_update_tools import hermes_update
 
         return hermes_update(args)
+    if spec.name == "hermes_desktop_rebuild":
+        from hermes_desktop_tools import hermes_desktop_rebuild
+
+        return hermes_desktop_rebuild(args)
     if spec.name in {"list_db_entries", "list_db_info_entries", "db_entry_schema", "check_db_info_registration", "find_db_instance_references", "check_instance_consistency", "check_rds_dr_replica_overrides"}:
         from database_registry_tools import check_db_info_registration, check_instance_consistency, check_rds_dr_replica_overrides, db_entry_schema, find_db_instance_references, list_db_entries, list_db_info_entries
 

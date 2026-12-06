@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Two hundred ninety-three contracts dispatch
+arguments against the source JSON Schemas. Two hundred ninety-four contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -133,6 +133,8 @@ case by its exact display name and optionally returns selected case metadata.
 mutating commands require dry_run=false and confirm=true, and default-profile deletion or rename is blocked.
 `hermes_update` reports the installed version and runs Hermes' update check for status; an actual
 update requires confirm=true and is bounded to 30 minutes.
+`hermes_desktop_rebuild` reports the Hermes CLI and configured desktop checkout/build state;
+build or launch requires confirm=true, supports force_build, and is bounded to 30 minutes.
 `check_rds_dr_replica_overrides` statically compares selected fields in paired primary and DR RDS
 records from local infrastructure data or a repository Git revision; it reports differences without
 asserting which side is correct.

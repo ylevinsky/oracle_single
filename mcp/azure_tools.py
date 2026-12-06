@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
+from urllib.parse import quote, urlparse
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +98,59 @@ def azure_flexible_server_restart(args: dict[str, Any]) -> dict[str, Any]:
     return {"available": True, "action": "restart", "changed": True,
             "resource": {"subscription": args["subscription"], "resource_group": args.get("resource_group"),
                          "name": args["name"]}, "result": result}
+
+
+def get_azure_support_ticket_communications(args: dict[str, Any]) -> dict[str, Any]:
+    subscription = str(args.get("subscription_id") or "").strip()
+    ticket = str(args.get("support_ticket_id") or args.get("ticket_name") or "").strip()
+    if not ticket:
+        raise ValueError("ticket_name or support_ticket_id is required")
+    if not subscription:
+        code, account = _run(["account", "show", "--output", "json"], timeout=30)
+        subscription = str(account.get("id") or "") if code == 0 and isinstance(account, dict) else ""
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", subscription):
+        return {"available": False, "reason": "Provide subscription_id or sign in to Azure CLI"}
+    if len(ticket) > 128 or any(ord(char) < 33 for char in ticket):
+        raise ValueError("ticket name contains invalid characters")
+    prefix = ("/subscriptions/" + quote(subscription, safe="") +
+              "/providers/Microsoft.Support/supportTickets/" + quote(ticket, safe="") + "/communications")
+    page_token = str(args.get("page_token") or "").strip()
+    if page_token:
+        parsed = urlparse(page_token)
+        if parsed.scheme != "https" or parsed.netloc.casefold() != "management.azure.com" or parsed.path != prefix:
+            raise ValueError("page_token must be the nextLink for this subscription and support ticket")
+        url = page_token
+    else:
+        url = "https://management.azure.com" + prefix + "?api-version=2024-04-01"
+    code, result = _run(["rest", "--method", "get", "--url", url, "--output", "json"], timeout=60)
+    if code:
+        return {"available": False, "subscription_id": subscription, "ticket_name": ticket,
+                "reason": result.get("reason", "Azure Support request failed") if isinstance(result, dict)
+                else "Azure Support request failed"}
+    if not isinstance(result, dict) or not isinstance(result.get("value"), list):
+        return {"available": False, "subscription_id": subscription, "ticket_name": ticket,
+                "reason": "Azure Support returned an unexpected communications response"}
+    communications = []
+    for row in result["value"][:100]:
+        if not isinstance(row, dict):
+            continue
+        item = {key: row[key] for key in ("id", "name", "type") if key in row}
+        props = row.get("properties")
+        if isinstance(props, dict):
+            details = {key: props[key] for key in ("communicationType", "createdDate", "sender", "subject")
+                       if key in props}
+            body = props.get("body")
+            if isinstance(body, str):
+                details["body"] = body[:20000]
+                if len(body) > 20000:
+                    details["body_truncated"] = True
+            item["properties"] = details
+        communications.append(item)
+    next_link = result.get("nextLink")
+    return {"available": True, "subscription_id": subscription, "ticket_name": ticket,
+            "support_ticket_id": args.get("support_ticket_id"),
+            "communication_count": len(communications), "communications": communications,
+            "page_token": next_link if isinstance(next_link, str) else None}
 
 
 def azure_tenant_id(args: dict[str, Any]) -> dict[str, Any]:

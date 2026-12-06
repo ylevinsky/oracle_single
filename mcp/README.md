@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Two hundred seventy-four contracts dispatch
+arguments against the source JSON Schemas. Two hundred seventy-five contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -116,6 +116,8 @@ filters narrow the result, and the response omits user data, credentials, and ra
 aliases, for an explicit ISO date range of at most 400 days; it returns only the requested metric
 amount and unit for each period. `get_aws_support_case_communications` resolves a case display ID
 when needed and reads one bounded page of messages and attachment metadata without sending replies.
+`get_azure_support_ticket_communications` reads one paged set of Azure support ticket messages
+through the Support REST API and accepts only same-ticket continuation links.
 `list_aws_account_regions` reads the selected AWS account's Region opt-in state through the AWS
 CLI; configure project alias-to-profile mappings with `POSTGRES_COMMON_AWS_PROJECTS_JSON` or pass
 an explicit profile, and set its region through the profile or standard AWS region environment.

@@ -73,6 +73,7 @@ _CORE_TOOLS = {
     "list_open_prs_not_by_me",
     "lookup_ip_region",
     "confluence_read_page",
+    "check_confluent_token",
     "list_aws_account_regions",
     "list_organization_ec2_instances",
     "check_aws_cost",
@@ -556,10 +557,11 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
 
         return {"probe_https_trust":probe_https_trust,
                 "lookup_ip_region":lookup_ip_region}[spec.name](args)
-    if spec.name == "confluence_read_page":
-        from confluence_tools import confluence_read_page
+    if spec.name in {"confluence_read_page", "check_confluent_token"}:
+        from confluence_tools import check_confluent_token, confluence_read_page
 
-        return confluence_read_page(args)
+        return {"confluence_read_page": confluence_read_page,
+                "check_confluent_token": check_confluent_token}[spec.name](args)
     if spec.name in {"list_aws_account_regions", "list_organization_ec2_instances", "check_aws_cost",
                      "get_aws_support_case_communications", "capture_aws_rds_primary_flags"}:
         from aws_account_tools import (capture_aws_rds_primary_flags, check_aws_cost, list_aws_account_regions,

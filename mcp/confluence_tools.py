@@ -225,3 +225,22 @@ def confluence_read_page(args: dict[str, Any]) -> dict[str, Any]:
             result["children_truncated"] = len(children) > 100 or bool(
                 (children_payload.get("_links") or {}).get("next"))
     return result
+
+
+def check_confluent_token(args: dict[str, Any]) -> dict[str, Any]:
+    """Check Confluence credentials by reading the configured probe page."""
+    page_id = next((os.environ[name].strip() for name in
+                    ("CONFLUENCE_CHECK_PAGE_ID", "CONFLUENCE_PAGE_ID", "ATLASSIAN_PAGE_ID")
+                    if os.environ.get(name, "").strip()), "")
+    if not re.fullmatch(r"\d{1,32}", page_id):
+        return {"available": False, "authenticated": False,
+                "reason": "Set CONFLUENCE_CHECK_PAGE_ID to a readable page ID"}
+    result = confluence_read_page({
+        "page_id": page_id, "token_file": args.get("token_file"),
+        "include_body": False, "include_children": False, "max_chars": 0,
+    })
+    if not result.get("available"):
+        return {"available": False, "authenticated": False, "page_id": page_id,
+                "reason": result.get("reason", "Confluence page read failed")}
+    return {"available": True, "authenticated": True, "page_id": page_id,
+            "title": result.get("title")}

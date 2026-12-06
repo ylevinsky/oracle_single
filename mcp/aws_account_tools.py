@@ -314,3 +314,81 @@ def describe_elasticache_endpoints(args: dict[str, Any]) -> dict[str, Any]:
         results.append({"replication_group_id": group_id, "project_name": project_name, "profile": profile,
                         "region": resolved_region, "available": True, "group": group_result})
     return {"available": True, "group_count": len(results), "groups": results}
+
+
+def rds_postgresql_log_auth_failures(args: dict[str, Any]) -> dict[str, Any]:
+    project_name = str(args["project_name"])
+    region_value = str(args["region"])
+    profile, region, error = _resolve_project(project_name, region_arg=region_value)
+    if error:
+        return {"available": False, "project_name": project_name, "region": region_value, "reason": error}
+    instance_id = str(args["db_instance_identifier"]).strip()
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,62}", instance_id):
+        raise ValueError("db_instance_identifier contains unsupported characters")
+    max_lines = max(1, min(int(args.get("max_lines", 400)), 2000))
+    max_log_files = max(1, min(int(args.get("max_log_files", 3)), 10))
+    aws = shutil.which("aws")
+    if not aws:
+        return {"available": False, "project_name": project_name, "region": region,
+                "reason": "AWS CLI was not found"}
+    account_id, error, login_attempted = _identity(
+        aws, profile, region, bool(args.get("auto_login", True)))
+    if error:
+        return {"available": False, "project_name": project_name, "profile": profile,
+                "region": region, "reason": error, "auto_login_attempted": login_attempted}
+    listed, error = _run(aws, ["rds", "describe-db-log-files", "--db-instance-identifier", instance_id,
+                               "--filename-contains", "postgresql", "--max-records", "100"],
+                         profile, region, 45)
+    if error:
+        return {"available": False, "project_name": project_name, "profile": profile,
+                "region": region, "account_id": account_id, "reason": error,
+                "auto_login_attempted": login_attempted}
+    log_files = listed.get("DescribeDBLogFiles")
+    if not isinstance(log_files, list):
+        return {"available": False, "project_name": project_name, "profile": profile,
+                "region": region, "reason": "AWS returned an unexpected RDS log file list"}
+    candidates = [item for item in log_files if isinstance(item, dict)
+                  and isinstance(item.get("LogFileName"), str)
+                  and len(item["LogFileName"]) <= 255
+                  and "postgresql" in item["LogFileName"].casefold()
+                  and re.fullmatch(r"[A-Za-z0-9._/-]+", item["LogFileName"])
+                  and ".." not in item["LogFileName"].split("/")]
+    def last_written(item: dict[str, Any]) -> int:
+        value = item.get("LastWritten")
+        return value if isinstance(value, int) and value >= 0 else 0
+    candidates.sort(key=last_written, reverse=True)
+    selected = candidates[:max_log_files]
+    root_user = re.compile(r"(?i)\b(?:user|role)\b(?:\s+name)?\s*(?:=|is)?\s*[\"']?root[\"']?(?=\W|$)")
+    failed_auth = re.compile(r"(?i)(?:authentication failed|failed authentication|no pg_hba\.conf entry|"
+                             r"password authentication failed|role\s+[\"']root[\"']\s+does not exist|"
+                             r"not permitted to log in)")
+    from database_registry_tools import _redact
+    from postgres_mcp import _sanitize_error
+
+    matches: list[dict[str, str]] = []
+    errors = 0
+    for item in selected:
+        filename = item["LogFileName"]
+        payload, error = _run(aws, ["rds", "download-db-log-file-portion", "--no-paginate",
+                                    "--db-instance-identifier", instance_id, "--log-file-name", filename],
+                              profile, region, 45)
+        if error:
+            errors += 1
+            continue
+        text = payload.get("LogFileData")
+        if not isinstance(text, str):
+            errors += 1
+            continue
+        for line in reversed(text.splitlines()):
+            if root_user.search(line) and failed_auth.search(line):
+                clean = str(_redact(_sanitize_error(line)))[:2000]
+                matches.append({"log_file": filename, "line": clean})
+                if len(matches) > max_lines:
+                    break
+        if len(matches) > max_lines:
+            break
+    return {"available": True, "project_name": project_name, "profile": profile, "region": region,
+            "account_id": account_id, "db_instance_identifier": instance_id,
+            "log_files_scanned": len(selected), "log_files_with_errors": errors,
+            "matches": matches[:max_lines], "match_count": min(len(matches), max_lines),
+            "truncated": len(matches) > max_lines, "auto_login_attempted": login_attempted}

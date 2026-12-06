@@ -259,3 +259,39 @@ def list_open_authored_prs(args: dict[str, Any]) -> dict[str, Any]:
     return {"available": not failures or bool(results), "owner": owner or None,
             "repositories_checked": len(selected[:100]), "count": len(results), "pull_requests": results,
             "errors": failures, "truncated": len(results) >= limit or len(selected) > 100}
+
+
+def post_pr_comment(args: dict[str, Any]) -> dict[str, Any]:
+    repo = _repo(str(args["repo"]).strip())
+    pull_number = int(args["pull_number"])
+    body = str(args["body"])
+    if pull_number < 1:
+        raise ValueError("pull_number must be positive")
+    if not body.strip() or len(body) > 60000 or "\0" in body:
+        raise ValueError("body must be non-empty, at most 60000 characters, and contain no NUL bytes")
+    with tempfile.TemporaryDirectory(prefix="postgres_common_pr_comment_") as directory:
+        body_file = Path(directory) / "comment.md"
+        body_file.write_text(body, encoding="utf-8", newline="")
+        code, output = _gh(["pr", "comment", str(pull_number), "--repo", repo, "--body-file", str(body_file)], timeout=120)
+    if code:
+        return {"available": False, "posted": False, "exit_code": code, "reason": output,
+                "repo": repo, "pull_number": pull_number}
+    return {"available": True, "posted": True, "repo": repo, "pull_number": pull_number,
+            "result": output[:1000] or "comment posted"}
+
+
+def enable_pr_squash_auto_merge(args: dict[str, Any]) -> dict[str, Any]:
+    repo = _repo(str(args["repo"]).strip())
+    pull_number = int(args["pull_number"])
+    if pull_number < 1:
+        raise ValueError("pull_number must be positive")
+    if not args.get("confirm", False):
+        return {"available": True, "changed": False, "confirm_required": True,
+                "repo": repo, "pull_number": pull_number, "merge_method": "squash"}
+    code, output = _gh(["pr", "merge", str(pull_number), "--repo", repo, "--squash", "--auto"], timeout=180)
+    if code:
+        return {"available": False, "changed": False, "exit_code": code, "reason": output,
+                "repo": repo, "pull_number": pull_number}
+    return {"available": True, "changed": True, "repo": repo, "pull_number": pull_number,
+            "merge_method": "squash", "auto_merge_requested": True,
+            "result": output[:1000] or "GitHub accepted the auto-merge request"}

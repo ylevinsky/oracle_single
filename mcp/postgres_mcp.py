@@ -63,6 +63,8 @@ _CORE_TOOLS = {
     "create_pull_request",
     "direct_squash_merge_pr",
     "list_open_authored_prs",
+    "post_pr_comment",
+    "enable_pr_squash_auto_merge",
     "cursor_agent_cli",
     "search_cursor_plugin_config",
     "inspect_mcp_processes",
@@ -506,14 +508,16 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from tofu_tools import tofu_provider_schema_probe
 
         return tofu_provider_schema_probe(args)
-    if spec.name in {"get_pull_request_diff", "get_github_actions_job_log", "create_pull_request", "direct_squash_merge_pr", "list_open_authored_prs"}:
-        from github_cli_tools import create_pull_request, direct_squash_merge_pr, get_github_actions_job_log, get_pull_request_diff, list_open_authored_prs
+    if spec.name in {"get_pull_request_diff", "get_github_actions_job_log", "create_pull_request", "direct_squash_merge_pr", "list_open_authored_prs", "post_pr_comment", "enable_pr_squash_auto_merge"}:
+        from github_cli_tools import create_pull_request, direct_squash_merge_pr, enable_pr_squash_auto_merge, get_github_actions_job_log, get_pull_request_diff, list_open_authored_prs, post_pr_comment
 
         handler={"get_pull_request_diff":get_pull_request_diff,
                  "get_github_actions_job_log":get_github_actions_job_log,
                  "create_pull_request":create_pull_request,
                  "direct_squash_merge_pr":direct_squash_merge_pr,
-                 "list_open_authored_prs":list_open_authored_prs}[spec.name]
+                 "list_open_authored_prs":list_open_authored_prs,
+                 "post_pr_comment":post_pr_comment,
+                 "enable_pr_squash_auto_merge":enable_pr_squash_auto_merge}[spec.name]
         return handler(args)
     if spec.name in {"current_local_date", "file_text_extract", "extract_pdf_text", "local_file_copy", "local_file_create", "set_dotenv_variable", "remove_untracked_file",
                      "local_file_delete", "local_file_rename", "open_local_file"}:

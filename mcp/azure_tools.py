@@ -126,3 +126,63 @@ def azure_tenant_id(args: dict[str, Any]) -> dict[str, Any]:
             "subscription": allowed.get("id"), "tenant_id": allowed.get("tenantId"),
             "subscription_name": allowed.get("name"), "state": allowed.get("state"),
             "cloud": allowed.get("environmentName")}
+
+
+def azure_cli_login(args: dict[str, Any]) -> dict[str, Any]:
+    action = str(args.get("action") or "status")
+    if action not in {"status", "start"}:
+        raise ValueError("action must be status or start")
+    tenant = str(args.get("tenant") or "").strip()
+    subscription = str(args.get("subscription") or "").strip()
+    if any(value.startswith("-") or any(ord(char) < 32 for char in value)
+           for value in (tenant, subscription) if value):
+        raise ValueError("tenant and subscription cannot start with '-' or contain control characters")
+    if action == "start":
+        if not args.get("confirm", False):
+            return {"available": True, "action": "start", "changed": False,
+                    "confirm_required": True, "tenant": tenant or None,
+                    "subscription": subscription or None}
+        executable = _az_executable()
+        if not executable:
+            return {"available": False, "action": "start", "changed": False,
+                    "reason": "Azure CLI was not found"}
+        command = ["login"]
+        if tenant:
+            command.extend(["--tenant", tenant])
+        command.extend(["--output", "none"])
+        environment = {**os.environ, "AZURE_CORE_ONLY_SHOW_ERRORS": "true",
+                       "AZURE_CORE_LOGIN_EXPERIENCE_V2": "off"}
+        try:
+            login = subprocess.run(_command(executable, command), stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   shell=False, timeout=300, check=False, env=environment)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"available": False, "action": "start", "changed": False,
+                    "error_type": type(exc).__name__, "reason": "Azure CLI login did not complete"}
+        if login.returncode:
+            return {"available": False, "action": "start", "changed": False,
+                    "exit_code": login.returncode, "reason": "Azure CLI login failed; output suppressed"}
+        if subscription:
+            code, _ = _run(["account", "set", "--subscription", subscription], timeout=90)
+            if code:
+                return {"available": True, "action": "start", "changed": True,
+                        "subscription_selected": False, "exit_code": code,
+                        "reason": "Login succeeded but the requested subscription could not be selected"}
+        code, account = _run(["account", "show", "--output", "json"])
+        if code or not isinstance(account, dict):
+            return {"available": True, "action": "start", "changed": True,
+                    "authenticated": True, "account_status_available": False}
+        return {"available": True, "action": "start", "changed": True,
+                "authenticated": True, "subscription_selected": bool(subscription),
+                "account": {key: account[key] for key in ("id", "name", "tenantId", "state", "environmentName")
+                            if key in account}}
+    code, account = _run(["account", "show", *( ["--subscription", subscription] if subscription else [] ),
+                          "--output", "json"])
+    if code or not isinstance(account, dict):
+        return {"available": False, "action": "status", "authenticated": False,
+                "reason": "Azure CLI account is unavailable"}
+    tenant_matches = not tenant or str(account.get("tenantId", "")).casefold() == tenant.casefold()
+    return {"available": True, "action": "status", "authenticated": tenant_matches,
+            "tenant_matches": tenant_matches,
+            "account": {key: account[key] for key in ("id", "name", "tenantId", "state", "environmentName")
+                        if key in account}}

@@ -79,6 +79,7 @@ _CORE_TOOLS = {
     "check_aws_cost",
     "get_aws_support_case_communications",
     "capture_aws_rds_primary_flags",
+    "check_rds_drift",
     "get_azure_support_ticket_communications",
     "capture_azure_flexible_primary_flags",
     "describe_rds_instances",
@@ -563,8 +564,8 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         return {"confluence_read_page": confluence_read_page,
                 "check_confluent_token": check_confluent_token}[spec.name](args)
     if spec.name in {"list_aws_account_regions", "list_organization_ec2_instances", "check_aws_cost",
-                     "get_aws_support_case_communications", "capture_aws_rds_primary_flags"}:
-        from aws_account_tools import (capture_aws_rds_primary_flags, check_aws_cost, list_aws_account_regions,
+                     "get_aws_support_case_communications", "capture_aws_rds_primary_flags", "check_rds_drift"}:
+        from aws_account_tools import (capture_aws_rds_primary_flags, check_aws_cost, check_rds_drift, list_aws_account_regions,
                                        get_aws_support_case_communications,
                                        list_organization_ec2_instances)
 
@@ -572,7 +573,8 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                 "list_organization_ec2_instances": list_organization_ec2_instances,
                 "check_aws_cost": check_aws_cost,
                 "get_aws_support_case_communications": get_aws_support_case_communications,
-                "capture_aws_rds_primary_flags": capture_aws_rds_primary_flags}[spec.name](args)
+                "capture_aws_rds_primary_flags": capture_aws_rds_primary_flags,
+                "check_rds_drift": check_rds_drift}[spec.name](args)
     if spec.name == "get_azure_support_ticket_communications":
         from azure_tools import get_azure_support_ticket_communications
 

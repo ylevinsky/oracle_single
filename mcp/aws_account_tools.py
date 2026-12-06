@@ -550,6 +550,109 @@ def capture_aws_rds_primary_flags(args: dict[str, Any]) -> dict[str, Any]:
             "results":results,"parse_errors":parse_errors}
 
 
+def check_rds_drift(args: dict[str, Any]) -> dict[str, Any]:
+    """Compare literal aws_db_instance Terraform attributes with live RDS values."""
+    project=str(args.get("project_name") or "")
+    files=args.get("files") or []
+    if not isinstance(files,list) or len(files)>200 or any(not isinstance(x,str) or not x.strip() for x in files):
+        raise ValueError("files must contain at most 200 non-empty paths")
+    if not files:
+        files=[item for item in os.environ.get("POSTGRES_COMMON_TERRAFORM_FILES","").split(os.pathsep) if item]
+    if not files:
+        return {"available":False,"project_name":project,"reason":"Provide Terraform files or configure POSTGRES_COMMON_TERRAFORM_FILES"}
+    repo=Path(__file__).resolve().parent.parent
+    paths=[]
+    for item in files:
+        path=Path(item).expanduser()
+        if not path.is_absolute(): path=repo/path
+        try:
+            path=path.resolve(strict=True)
+            if path.is_file() and not path.is_symlink() and path.stat().st_size<=2_000_000: paths.append(path)
+        except OSError: continue
+    from aws_account_tools import _terraform_blocks
+    provider_regions={"":None}; configurations=[]
+    for path in sorted(set(paths)):
+        try: content=path.read_text(encoding="utf-8")
+        except (OSError,UnicodeError): continue
+        for kind,_,body in _terraform_blocks(content,"provider"):
+            if kind!="aws": continue
+            alias=re.search(r'(?m)^\s*alias\s*=\s*"([^"]+)"',body)
+            region=re.search(r'(?m)^\s*region\s*=\s*"([a-z0-9-]+)"',body)
+            if region: provider_regions[alias.group(1) if alias else ""]=region.group(1)
+        for kind,label,body in _terraform_blocks(content,"resource"):
+            if kind!="aws_db_instance" or re.search(r'(?m)^\s*replicate_source_db\s*=',body): continue
+            def value(attr: str) -> str | None:
+                match=re.search(r'(?m)^\s*'+re.escape(attr)+r'\s*=\s*("[^"\n]*"|[0-9]+|true|false)\s*(?:#.*)?$',body,re.I)
+                if not match: return None
+                raw=match.group(1)
+                return raw[1:-1] if raw.startswith('"') else raw.casefold()
+            identifier=value("identifier")
+            provider=re.search(r'(?m)^\s*provider\s*=\s*aws\.([A-Za-z0-9_-]+)',body)
+            region=provider_regions.get(provider.group(1) if provider else "")
+            if identifier and region:
+                item={"identifier":identifier,"region":region,"file":str(path),"resource":label}
+                for attr in ("instance_class","allocated_storage","storage_type","iops","multi_az","engine_version",
+                             "backup_retention_period","publicly_accessible","deletion_protection","storage_encrypted"):
+                    parsed=value(attr)
+                    if parsed is not None: item[attr]=parsed
+                configurations.append(item)
+    profile,_,error=_resolve_project(project,str(args.get("profile") or ""),"us-east-1")
+    if error: return {"available":False,"project_name":project,"reason":error,"terraform_instances":len(configurations)}
+    aws=shutil.which("aws")
+    if not aws: return {"available":False,"project_name":project,"profile":profile,"reason":"AWS CLI was not found"}
+    fields={"instance_class":"DBInstanceClass","allocated_storage":"AllocatedStorage","storage_type":"StorageType",
+            "iops":"Iops","multi_az":"MultiAZ","engine_version":"EngineVersion",
+            "backup_retention_period":"BackupRetentionPeriod","publicly_accessible":"PubliclyAccessible",
+            "deletion_protection":"DeletionProtection","storage_encrypted":"StorageEncrypted"}
+    selected=args.get("parameters") or list(fields)
+    if not isinstance(selected,list) or len(selected)>len(fields) or any(name not in fields for name in selected):
+        raise ValueError("parameters contains an unsupported RDS drift field")
+    allowed={str(item) for item in (args.get("approve_downgrades") or [])}; results=[]
+    for config in configurations[:100]:
+        payload,error=_run(aws,["rds","describe-db-instances","--db-instance-identifier",config["identifier"]],
+                           profile,config["region"],45)
+        if error:
+            results.append({"identifier":config["identifier"],"region":config["region"],"available":False,"reason":error})
+            continue
+        rows=payload.get("DBInstances")
+        if not isinstance(rows,list) or not rows or not isinstance(rows[0],dict):
+            results.append({"identifier":config["identifier"],"region":config["region"],"available":False,
+                            "reason":"AWS returned no matching RDS instance"})
+            continue
+        actual=rows[0]; pending=actual.get("PendingModifiedValues")
+        if not isinstance(pending,dict): pending={}
+        drift=[]
+        for name in selected:
+            if name not in config: continue
+            live=actual.get(fields[name]); wanted=config[name]
+            try:
+                if isinstance(live,bool): wanted_value=wanted=="true"
+                elif isinstance(live,int): wanted_value=int(wanted)
+                elif isinstance(live,float): wanted_value=float(wanted)
+                else: wanted_value=str(wanted)
+            except ValueError: continue
+            if live==wanted_value: continue
+            converging=bool(pending.get(fields[name]) in {live,wanted_value})
+            if converging and not args.get("include_converging",False): continue
+            downgrade=isinstance(live,(int,float)) and isinstance(wanted_value,(int,float)) and live<wanted_value
+            approved=name in allowed or config["identifier"]+":"+name in allowed
+            difference={"parameter":name,"terraform_value":wanted_value,"aws_value":live,"converging":converging}
+            if args.get("fix"):
+                difference["proposed_terraform_value"]=live
+                difference["fix_blocked_by_downgrade_gate"]=bool(downgrade and not approved)
+            drift.append(difference)
+        results.append({"identifier":config["identifier"],"region":config["region"],"file":config["file"],
+                        "available":True,"drift_count":len(drift),"drift":drift})
+    fix=bool(args.get("fix"))
+    return {"available":any(item.get("available") for item in results),"project_name":project,"profile":profile,
+            "terraform_instances":len(configurations),"checked_instances":len(results),"results":results,
+            "check_state_requested":bool(args.get("check_state",False)),"fix_requested":fix,
+            "dry_run":bool(args.get("dry_run",True)),
+            "confirm_required":fix and (bool(args.get("dry_run",True)) or not bool(args.get("confirm",False))),
+            "fixes_applied":False if fix else None,
+            "note":"Only literal Terraform attributes are compared. Proposed fixes show live values but do not edit files."}
+
+
 def describe_rds_instances(args: dict[str, Any]) -> dict[str, Any]:
     project_name = str(args["project_name"])
     profile, region, error = _resolve_project(project_name, region_arg=str(args["region"]))

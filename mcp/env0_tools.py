@@ -387,3 +387,239 @@ def list_env0_environment_deployments(args: dict[str,Any]) -> dict[str,Any]:
                        "statuses":statuses,"deployer":deployer or None,
                        "created_after":args.get("created_after"),"created_before":args.get("created_before")},
             "truncated":scanned>=limit or len(environments)>=200 or len(deployments)>=limit}
+
+
+_ENV0_SECRET_KEY=re.compile(r"(?i)(password|passwd|secret|token|api[_-]?key|private[_-]?key|credential|authorization)")
+_ENV0_SECRET_VALUE=re.compile(r"(?i)(Bearer\s+[A-Za-z0-9._~+/=-]{12,}|(?:password|token|secret|api[_-]?key)\s*[:=]\s*[^\s,;]+|://[^:/\s]+:)[^\s,;]+")
+
+
+def _env0_auth() -> tuple[str,str] | tuple[None,None]:
+    api_key=os.environ.get("ENV0_API_KEY","").strip()
+    api_secret=os.environ.get("ENV0_API_SECRET","").strip()
+    if not api_key or not api_secret:
+        return None,None
+    base=os.environ.get("ENV0_API_ENDPOINT","https://api.env0.com").strip().rstrip("/")
+    parsed=urlsplit(base)
+    if parsed.scheme!="https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or len(base)>512:
+        raise ValueError("ENV0_API_ENDPOINT must be an HTTPS origin or base path without credentials or query")
+    return base,base64.b64encode(f"{api_key}:{api_secret}".encode("utf-8")).decode("ascii")
+
+
+def _safe_env0_value(value: Any, key: str="") -> Any:
+    if _ENV0_SECRET_KEY.search(key):
+        return "[REDACTED]"
+    if isinstance(value,dict):
+        return {str(k):_safe_env0_value(v,str(k)) for k,v in list(value.items())[:100]}
+    if isinstance(value,list):
+        return [_safe_env0_value(item,key) for item in value[:100]}
+    if isinstance(value,str):
+        text=re.sub(r"(?i)(://[^:/\s]+:)[^@/\s]+@",r"\1[REDACTED]@",value)
+        text=re.sub(r"(?i)\b(?:Bearer\s+)[A-Za-z0-9._~+/=-]{12,}","Bearer [REDACTED]",text)
+        text=re.sub(r"(?i)\b(password|token|secret|api[_-]?key)\s*[:=]\s*[^\s,;]+",r"\1=[REDACTED]",text)
+        return text[:2500]
+    return value
+
+
+def _env0_deployment_record(base: str, auth: str, deployment_id: str) -> dict[str,Any]:
+    value=_api_get(base,"/environments/deployments/"+quote(deployment_id,safe=""),{},auth)
+    if isinstance(value,dict) and isinstance(value.get("deployment"),dict):
+        value=value["deployment"]
+    if not isinstance(value,dict):
+        raise RuntimeError("Env0 returned an unexpected deployment record")
+    return value
+
+
+def _env0_steps(base: str, auth: str, deployment_id: str) -> list[dict[str,Any]]:
+    return _rows(_api_get(base,"/deployments/"+quote(deployment_id,safe="")+"/steps",{},auth),"steps")
+
+
+def _env0_step_log(base: str, auth: str, deployment_id: str, step_name: str) -> tuple[list[dict[str,Any]],bool]:
+    value=_api_get(base,"/deployments/"+quote(deployment_id,safe="")+"/steps/"+
+                   quote(step_name,safe="")+"/log",{},auth)
+    if not isinstance(value,dict):
+        return [],False
+    events=value.get("events")
+    if not isinstance(events,list):
+        return [],False
+    return [row for row in events if isinstance(row,dict)][:300],bool(value.get("hasMoreLogs"))
+
+
+def _resource_changes(plan: Any, only_changed: bool) -> list[dict[str,Any]] | None:
+    if not isinstance(plan,dict):
+        return None
+    changes=plan.get("resourceChanges") or plan.get("resource_changes")
+    if not isinstance(changes,list):
+        return None
+    result=[]
+    for resource in changes[:500]:
+        if not isinstance(resource,dict):
+            continue
+        attrs=resource.get("attributes") or resource.get("attributeChanges") or []
+        if isinstance(attrs,dict):
+            attrs=[{"name":name,**(value if isinstance(value,dict) else {"after":value})}
+                   for name,value in attrs.items()]
+        if not isinstance(attrs,list):
+            attrs=[]
+        selected_attrs=[]
+        for attr in attrs[:500]:
+            if not isinstance(attr,dict):
+                continue
+            name=str(attr.get("name") or attr.get("key") or "")[:256]
+            before=attr.get("before")
+            after=attr.get("after")
+            if only_changed and before==after:
+                continue
+            selected_attrs.append({"name":name,"before":_safe_env0_value(before,name),
+                                   "after":_safe_env0_value(after,name)})
+        if only_changed and not selected_attrs:
+            continue
+        result.append({key:_safe_env0_value(resource.get(source),key) for key,source in
+                       (("name","name"),("type","type"),("provider","providerName"),
+                        ("path","path"),("action","action")) if resource.get(source) is not None} |
+                      {"attributes":selected_attrs})
+    return result
+
+
+def _plan_from_events(events: list[dict[str,Any]], only_changed: bool) -> list[dict[str,Any]] | None:
+    decoder=json.JSONDecoder()
+    for event in events:
+        message=str(event.get("message") or "")
+        for index,char in enumerate(message):
+            if char!="{":
+                continue
+            try:
+                payload,end=decoder.raw_decode(message[index:])
+            except ValueError:
+                continue
+            if isinstance(payload,dict):
+                result=_resource_changes(payload,only_changed)
+                if result is not None:
+                    return result
+    return None
+
+
+def describe_env0_db_drift(args: dict[str,Any]) -> dict[str,Any]:
+    """Read the most recent successful Env0 drift-detection deployment and its OpenTofu plan."""
+    ids=args.get("environment_ids") or []
+    if args.get("environment_id"):
+        ids=[args["environment_id"],*ids]
+    if not isinstance(ids,list) or not ids or len(ids)>50 or any(
+            not isinstance(value,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",value)
+            for value in ids):
+        return {"available":False,"environments":[],"reason":"Provide 1 to 50 valid environment IDs"}
+    ids=list(dict.fromkeys(ids))
+    only_changed=bool(args.get("only_changed",True))
+    base,auth=_env0_auth()
+    if not base or not auth:
+        return {"available":False,"environments":[],
+                "reason":"Set ENV0_API_KEY and ENV0_API_SECRET to use the Env0 API"}
+    results=[]
+    for env_id in ids:
+        try:
+            deployments=_rows(_api_get(base,"/environments/"+quote(env_id,safe="")+"/deployments",
+                                       {"limit":"100","offset":"0","deploymentTypes":"driftDetection",
+                                        "statuses":"SUCCESS"},auth),"deployments")
+            deployments.sort(key=lambda row:str(row.get("createdAt") or row.get("startedAt") or ""),reverse=True)
+            if not deployments:
+                results.append({"environment_id":env_id,"available":True,"deployment_id":None,
+                                "changes":[],"reason":"No successful driftDetection deployment was found"})
+                continue
+            deployment_id=str(deployments[0].get("id") or deployments[0].get("deploymentLogId") or "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",deployment_id):
+                results.append({"environment_id":env_id,"available":False,"reason":"Drift deployment had no valid ID"})
+                continue
+            deployment=_env0_deployment_record(base,auth,deployment_id)
+            plan=deployment.get("plan")
+            changes=_resource_changes(plan,only_changed)
+            source="deployment_plan" if changes is not None else None
+            logs_truncated=False
+            if changes is None:
+                steps=_env0_steps(base,auth,deployment_id)
+                for step in steps[:40]:
+                    step_name=str(step.get("name") or "")
+                    if not step_name or not re.search(r"(?i)plan|drift",step_name):
+                        continue
+                    events,truncated=_env0_step_log(base,auth,deployment_id,step_name)
+                    logs_truncated=logs_truncated or truncated
+                    changes=_plan_from_events(events,only_changed)
+                    if changes is not None:
+                        source="step_log"
+                        break
+            row={"environment_id":env_id,"available":True,"deployment_id":deployment_id,
+                 "deployment_status":deployments[0].get("status"),"drift_detected":deployment.get("driftDetected"),
+                 "change_count":len(changes or []),"changes":changes or [],"plan_source":source,
+                 "logs_truncated":logs_truncated}
+            if changes is None:
+                row["reason"]="The deployment record and bounded step logs contained no structured resource change plan"
+            results.append(row)
+        except RuntimeError as exc:
+            results.append({"environment_id":env_id,"available":False,"reason":str(exc)})
+    return {"available":True,"environment_count":len(results),"environments":results,
+            "only_changed":only_changed,"note":"Read-only inspection of successful driftDetection deployments."}
+
+
+def describe_env0_deployment_failure(args: dict[str,Any]) -> dict[str,Any]:
+    """Summarize failed Env0 deployment steps and bounded redacted log excerpts."""
+    deployment_id=str(args.get("deployment_id") or "").strip()
+    environment_id=str(args.get("environment_id") or "").strip()
+    supplied_url=str(args.get("url") or "").strip()
+    if supplied_url:
+        parsed=urlsplit(supplied_url)
+        if parsed.scheme!="https" or not parsed.hostname or not (parsed.hostname=="env0.com" or parsed.hostname.endswith(".env0.com")):
+            raise ValueError("url must be an Env0 HTTPS URL")
+        if not deployment_id:
+            match=re.search(r"(?:^|/)deployments/([A-Za-z0-9_-]{1,256})(?:/|$)",parsed.path)
+            if match:
+                deployment_id=match.group(1)
+        if not environment_id:
+            match=re.search(r"(?:^|/)environments/([A-Za-z0-9_-]{1,256})(?:/|$)",parsed.path)
+            if match:
+                environment_id=match.group(1)
+    if deployment_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",deployment_id):
+        raise ValueError("deployment_id contains unsupported characters")
+    if environment_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",environment_id):
+        raise ValueError("environment_id contains unsupported characters")
+    if not deployment_id and not environment_id:
+        return {"available":False,"reason":"Provide a deployment ID or environment ID/URL"}
+    base,auth=_env0_auth()
+    if not base or not auth:
+        return {"available":False,"reason":"Set ENV0_API_KEY and ENV0_API_SECRET to use the Env0 API"}
+    try:
+        if not deployment_id:
+            rows=_rows(_api_get(base,"/environments/"+quote(environment_id,safe="")+"/deployments",
+                                {"limit":"100","offset":"0"},auth),"deployments")
+            failures=[row for row in rows if str(row.get("status") or "").upper() in
+                      {"FAILURE","FAILED","TIMEOUT","INTERNAL_FAILURE"}]
+            failures.sort(key=lambda row:str(row.get("createdAt") or row.get("startedAt") or ""),reverse=True)
+            if not failures:
+                return {"available":True,"failed":False,"environment_id":environment_id,
+                        "reason":"No failed deployment was found in the latest 100 records"}
+            deployment_id=str(failures[0].get("id") or failures[0].get("deploymentLogId") or "")
+        deployment=_env0_deployment_record(base,auth,deployment_id)
+        status=str(deployment.get("status") or deployment.get("deploymentStatus") or "")
+        steps=_env0_steps(base,auth,deployment_id)
+        failed_steps=[step for step in steps if str(step.get("status") or "").upper() in
+                      {"FAIL","FAILED","FAILURE","TIMEOUT","INTERNAL_FAILURE"}]
+        if not failed_steps and steps and status.upper() in {"FAIL","FAILED","FAILURE","TIMEOUT","INTERNAL_FAILURE"}:
+            failed_steps=[steps[-1]]
+        log_rows=[]
+        truncated=False
+        for step in failed_steps[:5]:
+            name=str(step.get("name") or "")
+            if not name:
+                continue
+            events,has_more=_env0_step_log(base,auth,deployment_id,name)
+            truncated=truncated or has_more
+            log_rows.append({"step":name[:160],"status":step.get("status"),
+                             "started_at":step.get("startedAt"),"completed_at":step.get("completedAt"),
+                             "logs":[{"timestamp":event.get("timestamp"),"level":event.get("level"),
+                                      "message":_safe_env0_value(str(event.get("message") or ""))}
+                                     for event in events[-100:]]})
+        return {"available":True,"failed":status.upper() in {"FAIL","FAILED","FAILURE","TIMEOUT","INTERNAL_FAILURE"},
+                "deployment_id":deployment_id,"environment_id":deployment.get("environmentId") or environment_id or None,
+                "environment_name":deployment.get("environmentName"),"status":status,
+                "failed_command":_safe_env0_value(deployment.get("failedCommand")),
+                "error":_safe_env0_value(deployment.get("error")),"failed_steps":log_rows,
+                "logs_truncated":truncated}
+    except RuntimeError as exc:
+        return {"available":False,"deployment_id":deployment_id or None,"reason":str(exc)}

@@ -99,6 +99,8 @@ _CORE_TOOLS = {
     "enforce_cursor_permissions",
     "env0_my_running_deployments",
     "list_env0_environment_deployments",
+    "describe_env0_db_drift",
+    "describe_env0_deployment_failure",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -467,6 +469,11 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from env0_tools import list_env0_environment_deployments
 
         return list_env0_environment_deployments(args)
+    if spec.name in {"describe_env0_db_drift", "describe_env0_deployment_failure"}:
+        from env0_tools import describe_env0_db_drift, describe_env0_deployment_failure
+
+        return {"describe_env0_db_drift": describe_env0_db_drift,
+                "describe_env0_deployment_failure": describe_env0_deployment_failure}[spec.name](args)
     if spec.name == "fix_brew_path_shadow":
         from brew_tools import fix_brew_path_shadow
 

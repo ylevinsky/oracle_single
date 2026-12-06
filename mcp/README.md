@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Two hundred eighty-five contracts dispatch
+arguments against the source JSON Schemas. Two hundred eighty-six contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -142,6 +142,9 @@ returning them and can resolve AWS Secrets Manager references through the select
 `list_aws_account_regions` reads the selected AWS account's Region opt-in state through the AWS
 CLI; configure project alias-to-profile mappings with `POSTGRES_COMMON_AWS_PROJECTS_JSON` or pass
 an explicit profile, and set its region through the profile or standard AWS region environment.
+`ec2_instance_connect_probe` pushes a newly generated one-use SSH key through EC2 Instance Connect,
+then attempts a bounded SSH command using the selected project profile and Region. The private key
+and temporary host-key database are removed after the probe; command output and diagnostics are suppressed.
 AWS RDS instance and cluster endpoint metadata, plus ElastiCache replication-group endpoints,
 use the same profile mapping and return only selected non-secret fields; RDS instance inspection
 honors its SSO auto-login option and suppresses CLI error output.

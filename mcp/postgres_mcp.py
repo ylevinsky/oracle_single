@@ -80,6 +80,7 @@ _CORE_TOOLS = {
     "config_service_region_param_compare",
     "config_service_secret_match",
     "list_aws_account_regions",
+    "ec2_instance_connect_probe",
     "list_organization_ec2_instances",
     "check_aws_cost",
     "get_aws_support_case_communications",
@@ -583,13 +584,14 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                 "config_service_region_details": config_service_region_details,
                 "config_service_region_param_compare": config_service_region_param_compare,
                 "config_service_secret_match": config_service_secret_match}[spec.name](args)
-    if spec.name in {"list_aws_account_regions", "list_organization_ec2_instances", "check_aws_cost",
+    if spec.name in {"ec2_instance_connect_probe", "list_aws_account_regions", "list_organization_ec2_instances", "check_aws_cost",
                      "get_aws_support_case_communications", "capture_aws_rds_primary_flags", "check_rds_drift"}:
-        from aws_account_tools import (capture_aws_rds_primary_flags, check_aws_cost, check_rds_drift, list_aws_account_regions,
+        from aws_account_tools import (capture_aws_rds_primary_flags, check_aws_cost, check_rds_drift, ec2_instance_connect_probe, list_aws_account_regions,
                                        get_aws_support_case_communications,
                                        list_organization_ec2_instances)
 
-        return {"list_aws_account_regions": list_aws_account_regions,
+        return {"ec2_instance_connect_probe": ec2_instance_connect_probe,
+                "list_aws_account_regions": list_aws_account_regions,
                 "list_organization_ec2_instances": list_organization_ec2_instances,
                 "check_aws_cost": check_aws_cost,
                 "get_aws_support_case_communications": get_aws_support_case_communications,

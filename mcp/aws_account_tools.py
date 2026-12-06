@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -261,6 +262,115 @@ def list_organization_ec2_instances(args: dict[str, Any]) -> dict[str, Any]:
     instances.sort(key=lambda row: str(row.get("InstanceId") or ""))
     return {"available": True, "project_name": project_name, "profile": profile, "region": region,
             "account_id": account_id, "instance_count": len(instances), "instances": instances}
+
+
+def ec2_instance_connect_probe(args: dict[str, Any]) -> dict[str, Any]:
+    """Push a one-use EC2 Instance Connect key and make a bounded SSH probe."""
+    instance_id = str(args.get("instance_id") or "").strip()
+    if not re.fullmatch(r"i-[0-9a-fA-F]{8,17}", instance_id):
+        raise ValueError("instance_id must be a valid EC2 instance ID")
+    project_name = str(args.get("project_name") or "private-choice-1")
+    if project_name not in {"private-choice-1", "private-choice-2", "private-choice-3"}:
+        raise ValueError("project_name must be one of the documented project aliases")
+    ssh_user = str(args.get("ssh_user") or "ec2-user").strip()
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,31}", ssh_user):
+        raise ValueError("ssh_user must be a valid Linux account name")
+    profile, region, error = _resolve_project(
+        project_name, str(args.get("profile") or ""), str(args.get("region") or ""))
+    if error:
+        return {"available": False, "reachable": False, "project_name": project_name,
+                "instance_id": instance_id, "reason": error}
+    aws = shutil.which("aws")
+    ssh = shutil.which("ssh")
+    keygen = shutil.which("ssh-keygen")
+    if not aws:
+        reason = "AWS CLI was not found"
+    elif not ssh or not keygen:
+        reason = "OpenSSH client and ssh-keygen are required"
+    else:
+        reason = ""
+    if reason:
+        return {"available": False, "reachable": False, "project_name": project_name,
+                "profile": profile, "region": region, "instance_id": instance_id,
+                "reason": reason}
+
+    payload, error = _run(aws, ["ec2", "describe-instances", "--instance-ids", instance_id],
+                          profile, region, 30)
+    if error:
+        return {"available": False, "reachable": False, "project_name": project_name,
+                "profile": profile, "region": region, "instance_id": instance_id,
+                "reason": error}
+    reservations = payload.get("Reservations")
+    instance = next((item for reservation in reservations if isinstance(reservation, dict)
+                     for item in reservation.get("Instances", [])
+                     if isinstance(item, dict) and item.get("InstanceId") == instance_id),
+                    None) if isinstance(reservations, list) else None
+    if not isinstance(instance, dict):
+        return {"available": True, "reachable": False, "project_name": project_name,
+                "profile": profile, "region": region, "instance_id": instance_id,
+                "reason": "Instance was not found in the selected account and Region"}
+    state = instance.get("State", {}).get("Name") if isinstance(instance.get("State"), dict) else None
+    az = instance.get("Placement", {}).get("AvailabilityZone") if isinstance(instance.get("Placement"), dict) else None
+    if state != "running":
+        return {"available": True, "reachable": False, "project_name": project_name,
+                "profile": profile, "region": region, "instance_id": instance_id,
+                "instance_state": state, "reason": "Instance is not running"}
+    if not isinstance(az, str) or not az:
+        return {"available": True, "reachable": False, "project_name": project_name,
+                "profile": profile, "region": region, "instance_id": instance_id,
+                "reason": "AWS did not return the instance Availability Zone"}
+    host = instance.get("PublicIpAddress") or instance.get("PrivateIpAddress")
+    if not isinstance(host, str) or not host or any(char not in "0123456789abcdefABCDEF:." for char in host):
+        return {"available": True, "reachable": False, "project_name": project_name,
+                "profile": profile, "region": region, "instance_id": instance_id,
+                "reason": "Instance has no usable IP address for an SSH probe"}
+
+    with tempfile.TemporaryDirectory(prefix="ec2-eic-probe-") as temp_dir:
+        key_path = str(Path(temp_dir) / "probe_key")
+        try:
+            generated = subprocess.run(
+                _command(keygen, ["-q", "-t", "ed25519", "-N", "", "-f", key_path]),
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=15, shell=False, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"available": False, "reachable": False, "project_name": project_name,
+                    "profile": profile, "region": region, "instance_id": instance_id,
+                    "reason": f"Temporary SSH key generation failed ({type(exc).__name__})"}
+        if generated.returncode != 0:
+            return {"available": False, "reachable": False, "project_name": project_name,
+                    "profile": profile, "region": region, "instance_id": instance_id,
+                    "reason": "Temporary SSH key generation failed"}
+        _, error = _run(aws, ["ec2-instance-connect", "send-ssh-public-key",
+                              "--instance-id", instance_id, "--availability-zone", az,
+                              "--instance-os-user", ssh_user,
+                              "--ssh-public-key", "file://" + key_path + ".pub"], profile, region, 20)
+        if error:
+            return {"available": True, "reachable": False, "project_name": project_name,
+                    "profile": profile, "region": region, "instance_id": instance_id,
+                    "instance_state": state, "reason": "EC2 Instance Connect rejected or could not deliver the temporary key"}
+        known_hosts = str(Path(temp_dir) / "known_hosts")
+        try:
+            probe = subprocess.run(
+                _command(ssh, ["-i", key_path, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+                               "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + known_hosts,
+                               "-o", "ConnectTimeout=8", "-o", "ConnectionAttempts=1",
+                               "-o", "LogLevel=ERROR", f"{ssh_user}@{host}", "true"]),
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=12, shell=False, check=False)
+        except subprocess.TimeoutExpired:
+            return {"available": True, "reachable": False, "project_name": project_name,
+                    "profile": profile, "region": region, "instance_id": instance_id,
+                    "instance_state": state, "reason": "SSH probe timed out"}
+        except OSError as exc:
+            return {"available": False, "reachable": False, "project_name": project_name,
+                    "profile": profile, "region": region, "instance_id": instance_id,
+                    "reason": f"SSH probe could not start ({type(exc).__name__})"}
+    return {"available": True, "reachable": probe.returncode == 0,
+            "project_name": project_name, "profile": profile, "region": region,
+            "instance_id": instance_id, "instance_state": state,
+            "ssh_user": ssh_user, "host_type": "public" if instance.get("PublicIpAddress") else "private",
+            "reason": "SSH probe succeeded" if probe.returncode == 0 else
+                     "SSH connection or authentication failed; diagnostic output suppressed"}
 
 
 def check_aws_cost(args: dict[str, Any]) -> dict[str, Any]:

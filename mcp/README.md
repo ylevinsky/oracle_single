@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred fourteen contracts dispatch
+arguments against the source JSON Schemas. Three hundred fifteen contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -139,6 +139,10 @@ Cloud SQL storage settings and reports provider-specific IOPS support. It remain
 leaves the incremental monthly price unset because the contract has no target IOPS input.
 `check_kms_key_usage` reads regional AWS KMS key metadata, policy principals, grants, matching RDS
 instances/clusters, and optional EBS volumes. It never changes keys or resource encryption settings.
+`check_pr_subregion_influence_and_apply` maps changed PR paths through
+`POSTGRES_COMMON_SUBREGION_PATHS_JSON` (or `subregions/<name>` and `regions/<name>` paths), checks
+GitHub status checks, and defaults to dry run. A confirmed apply requires per-subregion approval and
+dispatches `POSTGRES_COMMON_SUBREGION_DEPLOY_WORKFLOW`, with bounded run polling.
 `fix_brew_path_shadow` finds earlier PATH entries hiding executables installed by a Homebrew formula;
 it previews by default, and moving the shadowing files to adjacent backup names requires confirmation.
 `list_organization_ec2_instances` lists bounded EC2 instance metadata for one explicitly

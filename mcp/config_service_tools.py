@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -185,3 +187,91 @@ def config_service_copy_param_to_yaml(args: dict[str,Any]) -> dict[str,Any]:
     os.replace(temp,target)
     return {"available":True,"region":region,"environment":environment,"param":key,
             "path":str(target.resolve()),"written":True}
+
+
+def config_service_secret_match(args: dict[str,Any]) -> dict[str,Any]:
+    """Compare protected regional parameters with local YAML values without returning either."""
+    regions=args.get("regions"); params=args.get("params")
+    if not isinstance(regions,list) or not 1<=len(regions)<=100 or any(not isinstance(x,str) or not x.strip() for x in regions):
+        raise ValueError("regions must contain 1 to 100 non-empty names")
+    if not isinstance(params,list) or not 1<=len(params)<=200 or any(not isinstance(x,str) or not x.strip() for x in params):
+        raise ValueError("params must contain 1 to 200 non-empty names")
+    environment=str(args.get("environment") or "").strip().casefold() or None
+    if environment and environment not in _ENVIRONMENTS: raise ValueError("unsupported environment")
+    local_yaml=str(args.get("local_yaml") or "").strip()
+    if not local_yaml: return {"available":False,"reason":"Provide local_yaml as the reference configuration"}
+    local_path=Path(local_yaml).expanduser()
+    if local_path.is_symlink() or not local_path.is_file() or local_path.stat().st_size>2_000_000:
+        return {"available":False,"reason":"local_yaml must be a regular non-symlink YAML file under 2 MB"}
+    try:
+        import yaml
+        local_data=yaml.safe_load(local_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return {"available":False,"reason":type(exc).__name__}
+    if not isinstance(local_data,dict):
+        return {"available":False,"reason":"local_yaml root must be a mapping"}
+    label=str(args.get("local_label") or "").strip()
+    def lookup(source: Any,path: str) -> tuple[bool,Any]:
+        current=source
+        for part in path.split("."):
+            if not isinstance(current,dict) or part not in current: return False,None
+            current=current[part]
+        return True,current
+    root=_root()
+    if root is None: return {"available":False,"reason":"Set POSTGRES_COMMON_CONFIG_SERVICE_DIR to the config-service checkout"}
+    profile=str(args.get("profile") or "default").strip()
+    if not re.fullmatch(r"[A-Za-z0-9+=,.@_-]{1,128}",profile): raise ValueError("profile contains unsupported characters")
+    aws=shutil.which("aws")
+    def resolve_secret(value: Any) -> tuple[Any,str | None]:
+        secret_id=""; json_key=""
+        if isinstance(value,dict):
+            secret_id=str(value.get("secret_id") or value.get("secret_arn") or "").strip()
+            json_key=str(value.get("json_key") or value.get("key") or "").strip()
+        elif isinstance(value,str) and value.startswith("aws-secretsmanager://"):
+            secret_id=value[len("aws-secretsmanager://"):].strip()
+        if not secret_id: return value,None
+        if not aws: return None,"aws_cli_unavailable"
+        try:
+            process=subprocess.run([aws,"secretsmanager","get-secret-value","--secret-id",secret_id,
+                                    "--profile",profile,"--output","json","--no-cli-pager"],
+                                   stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                                   timeout=30,shell=False,check=False)
+        except subprocess.TimeoutExpired: return None,"secret_read_timeout"
+        except OSError: return None,"secret_read_unavailable"
+        if process.returncode or len(process.stdout)>1_000_000: return None,"secret_read_failed"
+        try: response=json.loads(process.stdout.decode("utf-8"))
+        except (UnicodeError,ValueError): return None,"secret_response_invalid"
+        secret=response.get("SecretString") if isinstance(response,dict) else None
+        if not isinstance(secret,str): return None,"secret_string_unavailable"
+        if json_key:
+            try: parsed=json.loads(secret)
+            except ValueError: return None,"secret_json_invalid"
+            if not isinstance(parsed,dict) or json_key not in parsed: return None,"secret_key_missing"
+            secret=parsed[json_key]
+        return secret,None
+    results=[]; errors=[]
+    for region in dict.fromkeys(regions):
+        source,error=_load_region(root,region,environment)
+        if source is None:
+            results.append({"region":region,"available":False,"errors":error}); errors.extend(error); continue
+        comparisons=[]
+        for param in dict.fromkeys(params):
+            if param not in source:
+                comparisons.append({"param":param,"matched":False,"reason":"source_parameter_missing"}); continue
+            local_key=label or param
+            found,local_value=lookup(local_data,local_key)
+            if found and isinstance(local_value,dict) and param in local_value:
+                local_value=local_value[param]
+            remote_value,secret_error=resolve_secret(source[param])
+            if secret_error:
+                comparisons.append({"param":param,"matched":False,"reason":secret_error}); continue
+            matched=found and json.dumps(remote_value,sort_keys=True,ensure_ascii=False,default=str)==json.dumps(
+                local_value,sort_keys=True,ensure_ascii=False,default=str)
+            comparisons.append({"param":param,"matched":bool(matched),
+                                "reason":None if found else "local_reference_missing"})
+        results.append({"region":region,"available":True,"comparisons":comparisons,
+                        "match_count":sum(item["matched"] for item in comparisons),
+                        "mismatch_count":sum(not item["matched"] for item in comparisons)})
+    return {"available":any(item.get("available") for item in results),"environment":environment,
+            "region_count":len(results),"parameter_count":len(set(params)),"results":results,"errors":errors,
+            "profile":profile,"values_disclosed":False}

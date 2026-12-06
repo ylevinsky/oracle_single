@@ -8,7 +8,7 @@ import os
 import tempfile
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 
 _REPO = re.compile(r"^(?:[A-Za-z0-9.-]+/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -40,6 +40,96 @@ def _repo(value: str) -> str:
     if not _REPO.fullmatch(value):
         raise ValueError("repo must be OWNER/REPO or HOST/OWNER/REPO")
     return value
+
+
+def delete_merged_pr_branch(args: dict[str,Any]) -> dict[str,Any]:
+    repo=_repo(str(args.get("repo") or "").strip())
+    number=args.get("pr_number")
+    if not isinstance(number,int) or isinstance(number,bool) or number<1:
+        raise ValueError("pr_number must be a positive integer")
+    authors=args.get("authors") or []
+    if not isinstance(authors,list) or len(authors)>100 or any(
+            not isinstance(item,str) or not re.fullmatch(r"[A-Za-z0-9-]{1,39}",item) for item in authors):
+        raise ValueError("authors must contain GitHub login names")
+    details_code,details_text=_gh(["pr","view",str(number),"--repo",repo,
+        "--json","state,mergedAt,headRefName,headRefOid,headRepository,headRepositoryOwner,baseRefName,author"])
+    if details_code:
+        return {"available":False,"repo":repo,"pr_number":number,"reason":details_text}
+    try: details=json.loads(details_text)
+    except ValueError: return {"available":False,"repo":repo,"pr_number":number,"reason":"GitHub returned invalid pull request JSON"}
+    if not isinstance(details,dict):
+        return {"available":False,"repo":repo,"pr_number":number,"reason":"GitHub returned an unexpected pull request"}
+    state=str(details.get("state") or "").upper()
+    if state!="MERGED" or not details.get("mergedAt"):
+        return {"available":False,"repo":repo,"pr_number":number,"reason":"pull request is not merged"}
+    branch=str(details.get("headRefName") or "")
+    head_sha=str(details.get("headRefOid") or "")
+    head_repo=details.get("headRepository")
+    if not isinstance(head_repo,dict) or not head_repo.get("nameWithOwner"):
+        return {"available":True,"repo":repo,"pr_number":number,"branch":branch,
+                "deleted":False,"reason":"source branch repository is already unavailable"}
+    source_repo=_repo(str(head_repo["nameWithOwner"]))
+    if not re.fullmatch(_BRANCH,branch) or branch.startswith("-") or ".." in branch or "//" in branch:
+        raise ValueError("GitHub returned an invalid source branch name")
+    author_obj=details.get("author") if isinstance(details.get("author"),dict) else {}
+    author=str(author_obj.get("login") or "")
+    if authors and author.casefold() not in {item.casefold() for item in authors}:
+        return {"available":False,"repo":repo,"pr_number":number,"branch":branch,
+                "reason":"pull request author is not in the allowed authors list"}
+    parts=repo.split("/")
+    host=parts[0] if len(parts)==3 else "github.com"
+    base_ref=str(details.get("baseRefName") or "")
+    head_owner=details.get("headRepositoryOwner") if isinstance(details.get("headRepositoryOwner"),dict) else {}
+    compare_head=str(head_owner.get("login") or "")+":"+branch
+    compare_path=(f"repos/{'/'.join(parts[-2:])}/compare/"
+                  f"{quote(base_ref,safe='')}...{quote(compare_head,safe=':')}")
+    compare_args=["api"]
+    if host!="github.com": compare_args.extend(["--hostname",host])
+    compare_args.append(compare_path)
+    compare_code,compare_text=_gh(compare_args)
+    if compare_code:
+        return {"available":False,"repo":repo,"pr_number":number,"branch":branch,"reason":compare_text}
+    try: comparison=json.loads(compare_text)
+    except ValueError: return {"available":False,"repo":repo,"pr_number":number,"branch":branch,
+                               "reason":"GitHub returned invalid comparison JSON"}
+    ahead=int(comparison.get("ahead_by",0)) if isinstance(comparison,dict) else 0
+    behind=int(comparison.get("behind_by",0)) if isinstance(comparison,dict) else 0
+    divergent=ahead>0
+    result={"available":True,"repo":repo,"source_repo":source_repo,"pr_number":number,"branch":branch,
+            "author":author,"head_sha":head_sha,"merged":True,"ahead_by":ahead,"behind_by":behind,
+            "divergent":divergent,"would_delete":not divergent or bool(args.get("allow_divergent",False)),
+            "deleted":False,"dry_run":bool(args.get("dry_run",True))}
+    if divergent and not args.get("allow_divergent",False):
+        result["reason"]="source branch has commits not contained in the target branch"
+        return result
+    if bool(args.get("dry_run",True)) or not bool(args.get("confirm",False)):
+        result["confirm_required"]=not bool(args.get("confirm",False))
+        return result
+    current_code,current_text=_gh(["pr","view",str(number),"--repo",repo,
+        "--json","state,mergedAt,headRefName,headRefOid,headRepository"])
+    if current_code:
+        result.update({"available":False,"reason":"could not recheck source branch identity before deletion"})
+        return result
+    try: current=json.loads(current_text)
+    except ValueError:
+        result.update({"available":False,"reason":"could not recheck source branch identity before deletion"})
+        return result
+    current_repo=current.get("headRepository") if isinstance(current,dict) else {}
+    if (not isinstance(current,dict) or str(current.get("state") or "").upper()!="MERGED"
+            or current.get("headRefName")!=branch or current.get("headRefOid")!=head_sha
+            or not isinstance(current_repo,dict) or current_repo.get("nameWithOwner")!=head_repo.get("nameWithOwner")):
+        result.update({"available":False,"reason":"pull request or source branch identity changed; deletion canceled"})
+        return result
+    delete_path=f"repos/{'/'.join(source_repo.split('/')[-2:])}/git/refs/heads/{quote(branch,safe='')}"
+    delete_args=["api","--method","DELETE"]
+    if host!="github.com": delete_args.extend(["--hostname",host])
+    delete_args.append(delete_path)
+    deleted_code,deleted_text=_gh(delete_args)
+    if deleted_code:
+        result.update({"available":False,"reason":deleted_text or "GitHub branch deletion failed"})
+        return result
+    result.update({"deleted":True,"would_delete":True,"dry_run":False})
+    return result
 
 
 def _normalize_repo(value: str) -> str:

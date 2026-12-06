@@ -74,6 +74,7 @@ _CORE_TOOLS = {
     "lookup_ip_region",
     "confluence_read_page",
     "check_confluent_token",
+    "delete_merged_pr_branch",
     "config_service_copy_param_to_yaml",
     "config_service_region_details",
     "config_service_region_param_compare",
@@ -557,6 +558,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from git_tools import git_linearize_branch_onto_base
 
         return git_linearize_branch_onto_base(args)
+    if spec.name == "delete_merged_pr_branch":
+        from github_cli_tools import delete_merged_pr_branch
+
+        return delete_merged_pr_branch(args)
     if spec.name in {"probe_https_trust", "lookup_ip_region"}:
         from network_tools import lookup_ip_region, probe_https_trust
 

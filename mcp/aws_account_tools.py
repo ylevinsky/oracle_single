@@ -679,8 +679,7 @@ def check_rds_drift(args: dict[str, Any]) -> dict[str, Any]:
                                                config["_block_body"],count=1)
                     if count:
                         planned_edits.append({"file":config["file"],"resource":config["resource"],
-                                              "attribute":name,"body_before":config["_block_body"],
-                                              "body_after":replacement})
+                                              "attribute":name,"hcl_value":hcl_value})
             drift.append(difference)
         row={"identifier":config["identifier"],"region":config["region"],"file":config["file"],
              "available":True,"drift_count":len(drift),"drift":drift}
@@ -702,9 +701,18 @@ def check_rds_drift(args: dict[str, Any]) -> dict[str, Any]:
                     edit_errors.append({"file":filename,"reason":"file could not be read"}); continue
             current=updated.get(filename)
             if current is None: continue
-            if current.count(edit["body_before"])!=1:
-                edit_errors.append({"file":filename,"reason":"Terraform block changed since the comparison"}); continue
-            updated[filename]=current.replace(edit["body_before"],edit["body_after"],1)
+            block=next((body for kind,label,body in _terraform_blocks(current,"resource")
+                        if kind=="aws_db_instance" and label==edit["resource"]),None)
+            if block is None:
+                edit_errors.append({"file":filename,"reason":"Terraform resource block could not be located"}); continue
+            proposed,count=re.subn(
+                r"(?m)^(\s*"+re.escape(edit["attribute"])+r"\s*=\s*)(?:\"[^\"]*\"|[0-9]+|true|false)(\s*(?:#.*)?)$",
+                lambda match:match.group(1)+edit["hcl_value"]+match.group(2),block,count=1)
+            if count!=1:
+                edit_errors.append({"file":filename,"reason":"Literal Terraform attribute could not be replaced"}); continue
+            if current.count(block)!=1:
+                edit_errors.append({"file":filename,"reason":"Terraform block was ambiguous"}); continue
+            updated[filename]=current.replace(block,proposed,1)
         if not edit_errors and updated:
             backups={filename:Path(filename).read_bytes() for filename in updated}
             written=[]

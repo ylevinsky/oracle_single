@@ -71,6 +71,7 @@ _CORE_TOOLS = {
     "probe_https_trust",
     "git_linearize_branch_onto_base",
     "list_open_prs_not_by_me",
+    "lookup_ip_region",
     "cursor_agent_cli",
     "search_cursor_plugin_config",
     "inspect_mcp_processes",
@@ -536,10 +537,11 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from git_tools import git_linearize_branch_onto_base
 
         return git_linearize_branch_onto_base(args)
-    if spec.name == "probe_https_trust":
-        from network_tools import probe_https_trust
+    if spec.name in {"probe_https_trust", "lookup_ip_region"}:
+        from network_tools import lookup_ip_region, probe_https_trust
 
-        return probe_https_trust(args)
+        return {"probe_https_trust":probe_https_trust,
+                "lookup_ip_region":lookup_ip_region}[spec.name](args)
     if spec.name in {"current_local_date", "file_text_extract", "extract_pdf_text", "local_file_copy", "local_file_create", "set_dotenv_variable", "remove_untracked_file",
                      "local_file_delete", "local_file_rename", "open_local_file"}:
         from local_tools import run as run_local

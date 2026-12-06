@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Two hundred sixty-three contracts dispatch
+arguments against the source JSON Schemas. Two hundred sixty-four contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -105,6 +105,8 @@ certificate validation separately from application health; clean-environment mod
 CA environment overrides.
 `git_linearize_branch_onto_base` previews by default, requires a clean checkout and an ancestor
 base, keeps a recovery ref, then replaces the selected branch history with one commit without pushing.
+`lookup_ip_region` validates public IP literals before querying ipapi.co, bounds response size
+and time, and marks the result as approximate geolocation.
 `uv_venv_rebuild` reports the selected project environment and can create or swap it with
 `uv`; replacement is confirmation-gated, keeps a timestamped backup, and restores it if
 creation fails. The dotenv editor preserves existing line endings and permissions, requires an explicit

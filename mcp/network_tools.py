@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import shutil
 import subprocess
+from urllib.error import HTTPError, URLError
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 
 _TLS_PROBE = r'''
@@ -93,3 +96,40 @@ def probe_https_trust(args: dict[str, Any]) -> dict[str, Any]:
             "error_type": details.get("error_type"), "python": Path(executable).name,
             "clean_env": bool(args.get("clean_env", False)), "hermes_root_used": hermes_root is not None,
             "application_health_checked": False}
+
+
+def lookup_ip_region(args: dict[str, Any]) -> dict[str, Any]:
+    try:
+        address = ipaddress.ip_address(str(args["ip"]).strip())
+    except ValueError as exc:
+        raise ValueError("ip must be a valid IPv4 or IPv6 address") from exc
+    normalized = address.compressed
+    if not address.is_global:
+        return {"available": True, "ip": normalized, "region_found": False,
+                "reason": "Only globally reachable IP addresses have public geolocation results"}
+    request = Request(f"https://ipapi.co/{normalized}/json/",
+                      headers={"Accept": "application/json", "User-Agent": "postgres-common-mcp/0.1"})
+    try:
+        with urlopen(request, timeout=12) as response:
+            if response.status != 200:
+                return {"available": False, "ip": normalized, "http_status": response.status,
+                        "reason": "IP geolocation provider returned a non-success status"}
+            raw = response.read(65537)
+    except HTTPError as exc:
+        return {"available": False, "ip": normalized, "http_status": exc.code,
+                "reason": "IP geolocation provider request failed"}
+    except (URLError, TimeoutError, OSError) as exc:
+        return {"available": False, "ip": normalized, "reason": type(exc).__name__}
+    if len(raw) > 65536:
+        return {"available": False, "ip": normalized, "reason": "IP geolocation response exceeded the size limit"}
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        return {"available": False, "ip": normalized, "reason": "IP geolocation provider returned invalid JSON"}
+    if not isinstance(payload, dict) or payload.get("error"):
+        return {"available": False, "ip": normalized, "reason": "IP geolocation provider did not return a location"}
+    result = {key: payload.get(key) for key in
+              ("region", "region_code", "city", "country_name", "country_code", "continent_code",
+               "timezone", "asn", "org")}
+    return {"available": True, "ip": normalized, "region_found": bool(result.get("region")),
+            "location_basis": "public IP geolocation; approximate network location", **result}

@@ -117,6 +117,7 @@ _CORE_TOOLS = {
     "db_entry_schema",
     "check_db_info_registration",
     "find_db_instance_references",
+    "check_rds_dr_replica_overrides",
     "stock_history",
     "stock_quote",
     "stock_search",
@@ -430,12 +431,12 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from hermes_backup_tools import run as run_hermes_backup
 
         return run_hermes_backup(args)
-    if spec.name in {"list_db_entries", "list_db_info_entries", "db_entry_schema", "check_db_info_registration", "find_db_instance_references", "check_instance_consistency"}:
-        from database_registry_tools import check_db_info_registration, check_instance_consistency, db_entry_schema, find_db_instance_references, list_db_entries, list_db_info_entries
+    if spec.name in {"list_db_entries", "list_db_info_entries", "db_entry_schema", "check_db_info_registration", "find_db_instance_references", "check_instance_consistency", "check_rds_dr_replica_overrides"}:
+        from database_registry_tools import check_db_info_registration, check_instance_consistency, check_rds_dr_replica_overrides, db_entry_schema, find_db_instance_references, list_db_entries, list_db_info_entries
 
         handler={"list_db_entries":list_db_entries,"list_db_info_entries":list_db_info_entries,
                  "db_entry_schema":db_entry_schema,"check_db_info_registration":check_db_info_registration,
-                 "find_db_instance_references":find_db_instance_references,
+                 "find_db_instance_references":find_db_instance_references,"check_rds_dr_replica_overrides":check_rds_dr_replica_overrides,
                  "check_instance_consistency":check_instance_consistency}[spec.name]
         return handler(args)
     if spec.name in {"mem0_add", "mem0_search"}:

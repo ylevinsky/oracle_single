@@ -394,6 +394,68 @@ def find_db_instance_references(args:dict[str,Any])->dict[str,Any]:
             "note":"Credential-like fields are skipped; matching context redacts common token formats and URL passwords."}
 
 
+def check_rds_dr_replica_overrides(args:dict[str,Any])->dict[str,Any]:
+    root=str(args.get("infrastructure_path") or "").strip()
+    explicit=args.get("files") or []
+    if not isinstance(explicit,list) or len(explicit)>500 or any(not isinstance(x,str) or not x.strip() for x in explicit):
+        raise ValueError("files must contain at most 500 non-empty paths")
+    if not root and not explicit:
+        root=os.environ.get("POSTGRES_COMMON_INFRASTRUCTURE_PATH","").strip()
+    if not root and not explicit:
+        return {"available":False,"reason":"Provide infrastructure_path or files"}
+    base=Path(root).expanduser() if root else Path(__file__).resolve().parent.parent
+    sources=[str((base/Path(item)).resolve(strict=False) if not Path(item).is_absolute()
+                 else Path(item).resolve(strict=False)) for item in explicit] if explicit else [root]
+    git_ref=args.get("git_ref"); loaded=[]; errors=[]
+    try:
+        if git_ref:
+            for source in sources: loaded.extend(_load_from_git(source,str(git_ref)))
+        else:
+            for path in _files(sources,"POSTGRES_COMMON_DB_REGISTRY_FILES"):
+                try: loaded.append((str(path),_load(path)))
+                except Exception as exc:
+                    if len(errors)<50: errors.append({"file":str(path),"error_type":type(exc).__name__})
+    except Exception as exc:
+        return {"available":False,"git_ref":git_ref,"reason":type(exc).__name__,"errors":errors}
+    keys=args.get("keys") or ["instance_class","db_instance_class","allocated_storage","storage_type","multi_az",
+        "backup_retention_period","backup_window","maintenance_window","parameter_group_name",
+        "db_parameter_group_name","engine_version","storage_encrypted","iops","max_allocated_storage"]
+    if not isinstance(keys,list) or len(keys)>100 or any(not isinstance(k,str) or not k.strip() or _SECRET_KEY.search(k) for k in keys):
+        raise ValueError("keys must contain at most 100 non-secret field names")
+    keys=list(dict.fromkeys(k.strip() for k in keys)); records=[]
+    identity_keys=("cloud_resource_name","db_instance_identifier","dbinstanceidentifier","identifier","resource_name","name")
+    marker=re.compile(r"(?:^|[^a-z0-9])(?:dr|replica|secondary|recovery)(?:$|[^a-z0-9])",re.I)
+    for file_name,data in loaded:
+        for location,record in _walk_records(data):
+            normalized={str(k).casefold():v for k,v in record.items()}
+            kind=_kind(record) or ""; engine=str(normalized.get("engine",normalized.get("database_engine",""))).casefold()
+            if not (kind.startswith("rds") or kind.startswith("aurora") or "postgres" in engine): continue
+            identity=next((str(normalized[k]).strip() for k in identity_keys if normalized.get(k) not in (None,"")),location)
+            context=" ".join([file_name,location,identity]+[str(normalized.get(k,"")) for k in ("role","environment","env","kind")])
+            source=next((str(normalized[k]).strip() for k in ("replica_source_db","replicate_source_db","source_db","source_instance") if normalized.get(k) not in (None,"")),"")
+            is_replica=bool(source or marker.search(context)); base_key=source.casefold() if source else marker.sub("",identity.casefold()).strip("-_ .")
+            records.append({"file":file_name,"location":location,"identity":identity,"base":base_key or identity.casefold(),
+                "region":str(normalized.get("region","")).casefold(),"replica":is_replica,"values":normalized})
+    groups={}
+    for record in records: groups.setdefault((record["region"],record["base"]),[]).append(record)
+    include=bool(args.get("include_existing",False)); comparisons=[]
+    for (region,_),items in sorted(groups.items()):
+        primaries=[x for x in items if not x["replica"]]; replicas=[x for x in items if x["replica"]]
+        if not primaries or not replicas: continue
+        primary=min(primaries,key=lambda x:(x["file"],x["location"]))
+        for replica in replicas:
+            overrides=[]
+            for key in keys:
+                before=primary["values"].get(key.casefold(),"<missing>"); after=replica["values"].get(key.casefold(),"<missing>")
+                if before!=after or include:
+                    overrides.append({"key":key,"primary_value":_redact(before,key),"replica_value":_redact(after,key),"overridden":before!=after})
+            if overrides: comparisons.append({"region":region,"primary":{"identity":primary["identity"],"file":primary["file"],"location":primary["location"]},
+                "replica":{"identity":replica["identity"],"file":replica["file"],"location":replica["location"]},"overrides":overrides})
+    return {"available":True,"git_ref":git_ref,"files_scanned":len(loaded),"rds_records_scanned":len(records),
+        "comparison_count":len(comparisons),"comparisons":comparisons,"keys_compared":keys,"errors":errors,
+        "note":"Static comparison only; differences are reported as configured DR overrides, not judged for correctness."}
+
+
 def db_entry_schema(args:dict[str,Any])->dict[str,Any]:
     requested=args.get("kind")
     if requested is not None and requested not in _KINDS: raise ValueError("unsupported database entry kind")

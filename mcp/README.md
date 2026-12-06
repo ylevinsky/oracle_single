@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Two hundred eighty contracts dispatch
+arguments against the source JSON Schemas. Two hundred eighty-three contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -132,6 +132,9 @@ settings through the AWS CLI.
 resources in production Terraform files using the supplied Region-to-subscription map.
 `check_confluent_token` (Confluence) checks configured credentials by reading the page selected
 with CONFLUENCE_CHECK_PAGE_ID; it does not return the page body.
+The config service region reader, cross-region parameter comparator, and YAML parameter copier use
+POSTGRES_COMMON_CONFIG_SERVICE_DIR as their source checkout. The copier merges one selected
+parameter into the explicit YAML target.
 `list_aws_account_regions` reads the selected AWS account's Region opt-in state through the AWS
 CLI; configure project alias-to-profile mappings with `POSTGRES_COMMON_AWS_PROJECTS_JSON` or pass
 an explicit profile, and set its region through the profile or standard AWS region environment.

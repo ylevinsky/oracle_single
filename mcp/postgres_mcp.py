@@ -74,6 +74,9 @@ _CORE_TOOLS = {
     "lookup_ip_region",
     "confluence_read_page",
     "check_confluent_token",
+    "config_service_copy_param_to_yaml",
+    "config_service_region_details",
+    "config_service_region_param_compare",
     "list_aws_account_regions",
     "list_organization_ec2_instances",
     "check_aws_cost",
@@ -563,6 +566,15 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
 
         return {"confluence_read_page": confluence_read_page,
                 "check_confluent_token": check_confluent_token}[spec.name](args)
+    if spec.name in {"config_service_copy_param_to_yaml", "config_service_region_details",
+                     "config_service_region_param_compare"}:
+        from config_service_tools import (config_service_copy_param_to_yaml,
+                                          config_service_region_details,
+                                          config_service_region_param_compare)
+
+        return {"config_service_copy_param_to_yaml": config_service_copy_param_to_yaml,
+                "config_service_region_details": config_service_region_details,
+                "config_service_region_param_compare": config_service_region_param_compare}[spec.name](args)
     if spec.name in {"list_aws_account_regions", "list_organization_ec2_instances", "check_aws_cost",
                      "get_aws_support_case_communications", "capture_aws_rds_primary_flags", "check_rds_drift"}:
         from aws_account_tools import (capture_aws_rds_primary_flags, check_aws_cost, check_rds_drift, list_aws_account_regions,

@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Two hundred sixty contracts dispatch
+arguments against the source JSON Schemas. Two hundred sixty-one contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -98,6 +98,9 @@ Pull request comments and squash auto-merge requests use the GitHub CLI; comment
 are passed through temporary files, and enabling auto-merge requires explicit confirmation.
 Review thread listing, reply-only, and reply-then-resolve operations use the GitHub GraphQL API;
 the combined operation reports a posted reply if resolving the thread later fails.
+`probe_https_trust` uses the selected Python interpreter's default TLS trust store and reports
+certificate validation separately from application health; clean-environment mode omits custom
+CA environment overrides.
 `uv_venv_rebuild` reports the selected project environment and can create or swap it with
 `uv`; replacement is confirmation-gated, keeps a timestamped backup, and restores it if
 creation fails. The dotenv editor preserves existing line endings and permissions, requires an explicit

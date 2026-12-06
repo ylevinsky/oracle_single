@@ -68,6 +68,7 @@ _CORE_TOOLS = {
     "list_review_threads",
     "reply_to_review_thread",
     "resolve_review_thread",
+    "probe_https_trust",
     "cursor_agent_cli",
     "search_cursor_plugin_config",
     "inspect_mcp_processes",
@@ -528,6 +529,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         return {"list_review_threads":list_review_threads,
                 "reply_to_review_thread":reply_to_review_thread,
                 "resolve_review_thread":resolve_review_thread}[spec.name](args)
+    if spec.name == "probe_https_trust":
+        from network_tools import probe_https_trust
+
+        return probe_https_trust(args)
     if spec.name in {"current_local_date", "file_text_extract", "extract_pdf_text", "local_file_copy", "local_file_create", "set_dotenv_variable", "remove_untracked_file",
                      "local_file_delete", "local_file_rename", "open_local_file"}:
         from local_tools import run as run_local

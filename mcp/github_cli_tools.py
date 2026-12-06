@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import os
+from typing import Any
+from urllib.parse import urlsplit
+
+
+_REPO = re.compile(r"^(?:[A-Za-z0-9.-]+/)?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_PR_PATH = re.compile(r"^/([^/]+)/([^/]+)/pull/(\d+)(?:/.*)?/?$")
+_RUN_PATH = re.compile(r"^/([^/]+)/([^/]+)/actions/runs/(\d+)(?:/jobs/(\d+))?/?$")
+
+
+def _gh(args: list[str], timeout: int = 90) -> tuple[int, str]:
+    executable = shutil.which("gh")
+    if not executable:
+        return -1, "GitHub CLI was not found"
+    try:
+        result = subprocess.run([executable, *args], shell=False, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=timeout, check=False,
+                                env={**os.environ, "GH_PAGER": "cat", "NO_COLOR": "1"})
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return -1, type(exc).__name__
+    if result.returncode:
+        return result.returncode, "GitHub CLI request failed; output suppressed"
+    from database_registry_tools import _redact
+    from postgres_mcp import _sanitize_error
+
+    return 0, _redact(_sanitize_error(result.stdout))
+
+
+def _repo(value: str) -> str:
+    if not _REPO.fullmatch(value):
+        raise ValueError("repo must be OWNER/REPO or HOST/OWNER/REPO")
+    return value
+
+
+def _normalize_repo(value: str) -> str:
+    parts=value.split("/")
+    if len(parts)==3 and parts[0].casefold()=="github.com":
+        return "/".join(parts[1:])
+    return value if len(parts)==3 else f"github.com/{value}"
+
+
+def _url_parts(value: str, pattern: re.Pattern[str]) -> tuple[str, tuple[str, ...]]:
+    parsed = urlsplit(value)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+            or parsed.query or parsed.fragment):
+        raise ValueError("URL must be a credential-free HTTPS GitHub pull request or Actions URL")
+    match = pattern.fullmatch(parsed.path)
+    if not match:
+        raise ValueError("URL path does not match the required GitHub resource")
+    host = parsed.hostname.lower()
+    owner, name, *rest = match.groups()
+    repo = f"{owner}/{name}" if host == "github.com" else f"{host}/{owner}/{name}"
+    return repo, tuple(rest)
+
+
+def get_pull_request_diff(args: dict[str, Any]) -> dict[str, Any]:
+    url = str(args.get("url") or "").strip()
+    repo_text = str(args.get("repo") or "").strip()
+    number = args.get("pull_number")
+    if not url and not repo_text:
+        raise ValueError("provide url or repo")
+    url_repo = None
+    url_number = None
+    if url:
+        url_repo, values = _url_parts(url, _PR_PATH)
+        url_number = int(values[0])
+        if number is not None and int(number) != url_number:
+            raise ValueError("pull_number does not match the URL")
+    repo = _repo(repo_text) if repo_text else url_repo
+    if url_repo and repo:
+        normalized_repo = _normalize_repo(repo)
+        if normalized_repo.casefold() != url_repo.casefold():
+            raise ValueError("repo does not match the URL")
+    identifier = url if url else str(int(number)) if number is not None else ""
+    if not identifier:
+        raise ValueError("pull_number is required when url is not provided")
+    max_chars = max(1000, min(int(args.get("max_chars", 80000)), 200000))
+    command = ["pr", "diff", identifier, "--color", "never"]
+    if repo:
+        command.extend(["--repo", repo])
+    code, output = _gh(command, timeout=120)
+    if code:
+        return {"available": False, "exit_code": code, "reason": output}
+    return {"available": True, "repo": repo, "pull_number": url_number or number,
+            "diff": output[:max_chars], "truncated": len(output) > max_chars,
+            "characters_returned": min(len(output), max_chars)}
+
+
+def get_github_actions_job_log(args: dict[str, Any]) -> dict[str, Any]:
+    url = str(args.get("url") or "").strip()
+    repo_text = str(args.get("repo") or "").strip()
+    job_id = args.get("job_id")
+    run_id = None
+    url_repo = None
+    if url:
+        url_repo, values = _url_parts(url, _RUN_PATH)
+        run_id = values[0]
+        if values[1]:
+            if job_id is not None and str(job_id) != values[1]:
+                raise ValueError("job_id does not match the URL")
+            job_id = int(values[1])
+    repo = _repo(repo_text) if repo_text else url_repo
+    if url_repo and repo:
+        normalized_repo = _normalize_repo(repo)
+        if normalized_repo.casefold() != url_repo.casefold():
+            raise ValueError("repo does not match the URL")
+    if job_id is None:
+        raise ValueError("job_id is required, either directly or in the URL")
+    job_id = int(job_id)
+    if job_id < 1:
+        raise ValueError("job_id must be positive")
+    if not repo and not run_id:
+        raise ValueError("provide repo or a URL containing the repository and run ID")
+    tail_lines = max(1, min(int(args.get("tail_lines", 200)), 2000))
+    grep = str(args.get("grep") or "")
+    if len(grep) > 512 or any(ord(char) < 32 for char in grep):
+        raise ValueError("grep must be at most 512 printable characters")
+    command = ["run", "view"]
+    if run_id:
+        command.append(run_id)
+    command.extend(["--job", str(job_id), "--log"])
+    if repo:
+        command.extend(["--repo", repo])
+    code, output = _gh(command, timeout=180)
+    if code:
+        return {"available": False, "exit_code": code, "reason": output,
+                "repo": repo, "job_id": job_id}
+    lines = output.splitlines()
+    if grep:
+        lines = [line for line in lines if grep.casefold() in line.casefold()]
+    truncated = len(lines) > tail_lines
+    lines = lines[-tail_lines:]
+    logs = "\n".join(lines)
+    if len(logs) > 200000:
+        logs = logs[-200000:]
+        truncated = True
+    return {"available": True, "repo": repo, "run_id": run_id, "job_id": job_id,
+            "grep": grep or None, "line_count": len(lines), "truncated": truncated, "logs": logs}

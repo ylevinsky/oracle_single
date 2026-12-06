@@ -58,6 +58,8 @@ _CORE_TOOLS = {
     "tofu_stack_workspaces",
     "tofu_plan_consequences",
     "tofu_provider_schema_probe",
+    "get_pull_request_diff",
+    "get_github_actions_job_log",
     "cursor_agent_cli",
     "search_cursor_plugin_config",
     "inspect_mcp_processes",
@@ -501,6 +503,12 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from tofu_tools import tofu_provider_schema_probe
 
         return tofu_provider_schema_probe(args)
+    if spec.name in {"get_pull_request_diff", "get_github_actions_job_log"}:
+        from github_cli_tools import get_github_actions_job_log, get_pull_request_diff
+
+        handler={"get_pull_request_diff":get_pull_request_diff,
+                 "get_github_actions_job_log":get_github_actions_job_log}[spec.name]
+        return handler(args)
     if spec.name in {"current_local_date", "file_text_extract", "extract_pdf_text", "local_file_copy", "local_file_create", "set_dotenv_variable", "remove_untracked_file",
                      "local_file_delete", "local_file_rename", "open_local_file"}:
         from local_tools import run as run_local

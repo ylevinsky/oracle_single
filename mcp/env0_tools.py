@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -47,6 +48,27 @@ def _rows(value: Any, key: str) -> list[dict[str,Any]]:
     else:
         raise RuntimeError(f"Env0 API returned an unexpected {key} collection")
     return [row for row in rows if isinstance(row,dict)]
+
+
+def _api_write(base: str, method: str, path: str, auth: str) -> Any:
+    request=Request(base.rstrip("/")+path,data=b"{}",method=method,
+                    headers={"Authorization":"Basic "+auth,"Accept":"application/json",
+                             "Content-Type":"application/json","User-Agent":"postgres-common-mcp/1.0"})
+    try:
+        with urlopen(request,timeout=20) as response:
+            raw=response.read(2_000_001)
+    except HTTPError as exc:
+        if exc.code in {401,403}:
+            raise RuntimeError(f"Env0 API authorization failed (HTTP {exc.code})") from None
+        raise RuntimeError(f"Env0 API request failed (HTTP {exc.code})") from None
+    except (URLError,TimeoutError,OSError) as exc:
+        raise RuntimeError(f"Env0 API request failed ({type(exc).__name__})") from None
+    if len(raw)>2_000_000:
+        raise RuntimeError("Env0 API response exceeded the 2 MB limit")
+    try:
+        return json.loads(raw.decode("utf-8")) if raw else {}
+    except (UnicodeError,ValueError):
+        raise RuntimeError("Env0 API returned invalid JSON") from None
 
 
 def env0_my_running_deployments(args: dict[str,Any]) -> dict[str,Any]:
@@ -1026,3 +1048,76 @@ def check_env0_deployment_gates(args: dict[str,Any]) -> dict[str,Any]:
     except RuntimeError as exc:
         return {"available":False,"ready":False,"deployment_id":deployment_id or None,
                 "gates":[],"reason":str(exc)}
+
+
+def check_env0_environment_gates_and_apply(args: dict[str,Any]) -> dict[str,Any]:
+    """Inspect a deployment and optionally resume its approval-ready plan."""
+    dry_run=bool(args.get("dry_run",True))
+    confirmed=bool(args.get("confirm",False))
+    acknowledge=bool(args.get("acknowledge_gate_failures",False))
+    timeout_s=max(0.0,min(7200.0,float(args.get("plan_timeout_s",7200))))
+    poll_s=max(0.01,min(60.0,float(args.get("poll_s",5))))
+    deployment_id=str(args.get("deployment_id") or "").strip()
+    environment_id=str(args.get("environment_id") or "").strip()
+    supplied_url=str(args.get("url") or "").strip()
+    if supplied_url:
+        parsed=urlsplit(supplied_url)
+        if parsed.scheme!="https" or not parsed.hostname or not (parsed.hostname=="env0.com" or parsed.hostname.endswith(".env0.com")):
+            raise ValueError("url must be an Env0 HTTPS URL")
+        if not deployment_id:
+            match=re.search(r"(?:^|/)deployments/([A-Za-z0-9_-]{1,256})(?:/|$)",parsed.path)
+            if match: deployment_id=match.group(1)
+        if not environment_id:
+            match=re.search(r"(?:^|/)environments/([A-Za-z0-9_-]{1,256})(?:/|$)",parsed.path)
+            if match: environment_id=match.group(1)
+    for name,value in (("deployment_id",deployment_id),("environment_id",environment_id),
+                       ("project_id",str(args.get("project_id") or "").strip())):
+        if value and not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",value):
+            raise ValueError(f"{name} contains unsupported characters")
+    if not deployment_id and not environment_id:
+        return {"available":False,"applied":False,"reason":"Provide a deployment ID or environment ID"}
+    if not dry_run and not confirmed:
+        return {"available":True,"applied":False,"dry_run":False,
+                "reason":"Set confirm=true to resume the specified Env0 deployment"}
+    gates=check_env0_deployment_gates({"url":supplied_url,"deployment_id":deployment_id,
+                                      "environment_id":environment_id,"project_id":args.get("project_id"),
+                                      "compare_live":True})
+    if dry_run:
+        return {"available":gates.get("available",False),"applied":False,"dry_run":True,
+                "deployment_id":gates.get("deployment_id"),"environment_id":gates.get("environment_id"),
+                "ready":gates.get("ready",False),"gates":gates.get("gates",[]),
+                "reason":gates.get("reason"),"note":"Dry run only; no Env0 deployment was resumed."}
+    if not gates.get("available"):
+        return {"available":False,"applied":False,"dry_run":False,"gates":gates.get("gates",[]),
+                "reason":gates.get("reason","Unable to evaluate deployment gates")}
+    if not gates.get("ready") and not acknowledge:
+        return {"available":True,"applied":False,"dry_run":False,"gates":gates.get("gates",[]),
+                "reason":"Gate failures block apply; set acknowledge_gate_failures=true to explicitly override them"}
+    if str(gates.get("deployment_status") or "").upper().replace(" ","_")!="WAITING_FOR_USER":
+        return {"available":True,"applied":False,"dry_run":False,"deployment_id":gates.get("deployment_id"),
+                "gates":gates.get("gates",[]),"reason":"Only an existing WAITING_FOR_USER plan can be resumed; create a plan in Env0 first"}
+    base,auth=_env0_auth()
+    if not base or not auth:
+        return {"available":False,"applied":False,"reason":"Set ENV0_API_KEY and ENV0_API_SECRET to use the Env0 API"}
+    try:
+        deployment_id=str(gates.get("deployment_id") or deployment_id)
+        response=_api_write(base,"PUT","/environments/deployments/"+quote(deployment_id,safe=""),auth)
+        if isinstance(response,dict) and isinstance(response.get("deployment"),dict):
+            response=response["deployment"]
+        deadline=time.monotonic()+timeout_s
+        deployment=response if isinstance(response,dict) else {}
+        terminal={"SUCCESS","FAILURE","TIMEOUT","CANCELLED","INTERNAL_FAILURE","ABORTED"}
+        while time.monotonic()<deadline:
+            deployment=_env0_deployment_record(base,auth,deployment_id)
+            status=str(deployment.get("status") or "").upper().replace(" ","_")
+            if status in terminal:
+                break
+            time.sleep(min(poll_s,max(0.0,deadline-time.monotonic())))
+        status=str(deployment.get("status") or "UNKNOWN").upper().replace(" ","_")
+        finished=status in terminal
+        return {"available":True,"applied":True,"deployment_id":deployment_id,
+                "deployment_status":status,"finished":finished,"timed_out":not finished,
+                "gates":gates.get("gates",[]),"note":"Existing deployment was explicitly resumed; no new plan was created."}
+    except RuntimeError as exc:
+        return {"available":False,"applied":False,"deployment_id":deployment_id or None,
+                "gates":gates.get("gates",[]),"reason":str(exc)}

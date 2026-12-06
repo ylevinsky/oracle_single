@@ -105,6 +105,7 @@ _CORE_TOOLS = {
     "list_env0_db_drifted",
     "list_env0_db_not_approved",
     "check_env0_deployment_gates",
+    "check_env0_environment_gates_and_apply",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -494,6 +495,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from env0_tools import check_env0_deployment_gates
 
         return check_env0_deployment_gates(args)
+    if spec.name == "check_env0_environment_gates_and_apply":
+        from env0_tools import check_env0_environment_gates_and_apply
+
+        return check_env0_environment_gates_and_apply(args)
     if spec.name == "fix_brew_path_shadow":
         from brew_tools import fix_brew_path_shadow
 

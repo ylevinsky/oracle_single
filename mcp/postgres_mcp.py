@@ -102,6 +102,7 @@ _CORE_TOOLS = {
     "describe_env0_db_drift",
     "describe_env0_deployment_failure",
     "describe_env0_environment_variables",
+    "list_env0_db_drifted",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -479,6 +480,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from env0_tools import describe_env0_environment_variables
 
         return describe_env0_environment_variables(args)
+    if spec.name == "list_env0_db_drifted":
+        from env0_tools import list_env0_db_drifted
+
+        return list_env0_db_drifted(args)
     if spec.name == "fix_brew_path_shadow":
         from brew_tools import fix_brew_path_shadow
 

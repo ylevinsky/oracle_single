@@ -704,3 +704,106 @@ def describe_env0_environment_variables(args: dict[str,Any]) -> dict[str,Any]:
                 "note":"Values marked sensitive or with credential-like names are redacted."}
     except RuntimeError as exc:
         return {"available":False,"environment_id":environment_id or None,"variables":[],"reason":str(exc)}
+
+
+_DB_ENV_RE=re.compile(r"(?i)(?:^|[^a-z0-9])(?:database|databases|db|postgres(?:ql)?|mysql|mariadb|aurora|rds|dynamodb|sqlserver|mssql|redis|elasticache|mongodb|cockroach|cloudsql|spanner)(?:$|[^a-z0-9])")
+
+
+def list_env0_db_drifted(args: dict[str,Any]) -> dict[str,Any]:
+    """List Env0 database-like environments with drift status and explicit inclusion controls."""
+    organization=str(args.get("organization_id") or os.environ.get("ENV0_ORGANIZATION_ID","")).strip()
+    if not organization or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",organization):
+        return {"available":False,"environments":[],
+                "reason":"Provide a valid organization_id or set ENV0_ORGANIZATION_ID"}
+    include_disabled=bool(args.get("include_disabled",False))
+    include_ok=bool(args.get("include_ok",False))
+    only_last_success=bool(args.get("only_last_deploy_success",False))
+    include_excluded=bool(args.get("include_excluded",False))
+    excluded=args.get("exclude_environments") or []
+    always=args.get("always_include_environments") or []
+    for name,values in (("exclude_environments",excluded),("always_include_environments",always)):
+        if not isinstance(values,list) or len(values)>500 or any(
+                not isinstance(item,str) or not item.strip() or len(item)>256 or any(ord(ch)<32 for ch in item)
+                for item in values):
+            raise ValueError(f"{name} must contain at most 500 non-empty names or IDs")
+    excluded_keys={value.casefold() for value in excluded}
+    always_keys={value.casefold() for value in always}
+    base,auth=_env0_auth()
+    if not base or not auth:
+        return {"available":False,"environments":[],
+                "reason":"Set ENV0_API_KEY and ENV0_API_SECRET to use the Env0 API"}
+    scanned=[]
+    try:
+        offset=0
+        while len(scanned)<500:
+            page_size=min(100,500-len(scanned))
+            page=_rows(_api_get(base,"/environments",{"organizationId":organization,
+                                                       "limit":str(page_size),"offset":str(offset)},auth),"environments")
+            if not page:
+                break
+            scanned.extend(page)
+            offset+=len(page)
+            if len(page)<page_size:
+                break
+        selected=[]
+        for env in scanned:
+            env_id=str(env.get("id") or "")
+            env_name=str(env.get("name") or "")
+            latest=env.get("latestDeploymentLog") if isinstance(env.get("latestDeploymentLog"),dict) else {}
+            custom=env.get("customEnv0EnvironmentVariables") if isinstance(env.get("customEnv0EnvironmentVariables"),dict) else {}
+            project_name=str(env.get("projectName") or custom.get("projectName") or "")
+            blueprint_name=str(env.get("blueprintName") or custom.get("templateName") or "")
+            identifiers={env_id.casefold(),env_name.casefold()}
+            forced=bool(identifiers & always_keys)
+            excluded_match=bool(identifiers & excluded_keys)
+            if excluded_match and not include_excluded and not forced:
+                continue
+            signals=[]
+            for label,value in (("environment_name",env_name),("project_name",project_name),
+                                ("blueprint_name",blueprint_name),
+                                ("workspace_name",str(env.get("workspaceName") or ""))):
+                if value and _DB_ENV_RE.search(value):
+                    signals.append(label)
+            variables=env.get("variables")
+            if isinstance(variables,list):
+                for variable in variables[:300]:
+                    if isinstance(variable,dict) and _DB_ENV_RE.search(str(variable.get("name") or "")):
+                        signals.append("database_variable_name")
+                        break
+            if not signals and not forced:
+                continue
+            drift_status=str(env.get("driftStatus") or "UNKNOWN").upper()
+            env_status=str(env.get("status") or "UNKNOWN").upper()
+            if env_status in {"INACTIVE","ABORTED"} and not include_disabled and not forced:
+                continue
+            if drift_status=="DISABLED" and not include_disabled and not forced:
+                continue
+            drifted=drift_status=="DRIFTED" or env_status=="DRIFTED" or latest.get("driftDetected") is True
+            if not drifted and not include_ok and not forced:
+                continue
+            latest_status=str(latest.get("status") or "").upper()
+            if only_last_success and latest_status!="SUCCESS":
+                continue
+            selected.append({key:value for key,value in {
+                "environment_id":env_id or None,"name":env_name or None,
+                "project_id":env.get("projectId"),"project_name":project_name or None,
+                "blueprint_id":env.get("blueprintId") or env.get("templateId"),
+                "blueprint_name":blueprint_name or None,"status":env.get("status"),
+                "drift_status":drift_status,"drift_detected":bool(drifted),
+                "latest_deployment_id":latest.get("id") or env.get("latestDeploymentLogId"),
+                "latest_deployment_type":latest.get("type"),"latest_deployment_status":latest_status or None,
+                "latest_deployment_at":latest.get("finishedAt") or latest.get("updatedAt") or latest.get("createdAt"),
+                "match_signals":sorted(set(signals)),"forced_include":forced,
+                "excluded_match":excluded_match,"requires_approval":env.get("requiresApproval"),
+                "is_locked":env.get("isLocked")}.items() if value is not None})
+        selected.sort(key=lambda row:(not row.get("drift_detected",False),str(row.get("name") or "").casefold()))
+        return {"available":True,"organization_id":organization,"environments_scanned":len(scanned),
+                "environment_count":len(selected),"environments":selected,
+                "filters":{"include_disabled":include_disabled,"include_ok":include_ok,
+                           "only_last_deploy_success":only_last_success,
+                           "exclude_environments":excluded,"include_excluded":include_excluded,
+                           "always_include_environments":always},
+                "truncated":len(scanned)>=500,
+                "note":"Database-like classification uses environment, project, blueprint, workspace, and variable names; match_signals show the source."}
+    except RuntimeError as exc:
+        return {"available":False,"environments":[],"reason":str(exc)}

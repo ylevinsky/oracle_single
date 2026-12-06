@@ -96,8 +96,8 @@ Authored open pull requests can be listed across selected repositories or an own
 optional review-decision filters and bounded output.
 Pull request comments and squash auto-merge requests use the GitHub CLI; comment bodies
 are passed through temporary files, and enabling auto-merge requires explicit confirmation.
-Review thread listing and replies use the GitHub GraphQL API; replies are posted before
-the requested thread is resolved, and partial success is reported explicitly.
+Review thread listing, reply-only, and reply-then-resolve operations use the GitHub GraphQL API;
+the combined operation reports a posted reply if resolving the thread later fails.
 `uv_venv_rebuild` reports the selected project environment and can create or swap it with
 `uv`; replacement is confirmation-gated, keeps a timestamped backup, and restores it if
 creation fails. The dotenv editor preserves existing line endings and permissions, requires an explicit

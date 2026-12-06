@@ -174,23 +174,30 @@ def reply_to_review_thread(args: dict[str, Any]) -> dict[str, Any]:
                 "repo": repo, "pull_number": number, "reason": error}
     comment, error = _reply(host, thread_id, body)
     if error:
-        return {"available": False, "replied": False, "resolved": False,
+        return {"available": False, "replied": False,
                 "repo": repo, "pull_number": number, "reason": error}
-    resolved, resolve_error = _resolve(host, thread_id)
-    return {"available": not bool(resolve_error), "replied": True, "resolved": resolved,
+    return {"available": True, "replied": True, "resolved": False,
             "repo": repo, "pull_number": number, "thread_id": thread_id,
-            "comment_url": (comment or {}).get("url"), "resolution_error": resolve_error}
+            "comment_url": (comment or {}).get("url")}
 
 
 def resolve_review_thread(args: dict[str, Any]) -> dict[str, Any]:
     repo, host, owner, name, number = _target(args["repo"], args["pull_number"])
     thread_id = str(args["thread_id"]).strip()
+    reply = str(args["reply"])
     if not _THREAD_ID.fullmatch(thread_id):
         raise ValueError("thread_id must be a valid GraphQL node identifier")
+    if not reply.strip() or len(reply) > 60000 or "\0" in reply:
+        raise ValueError("reply must be non-empty, at most 60000 characters, and contain no NUL bytes")
     valid, error = _thread_context(host, repo, owner, name, number, thread_id)
     if not valid:
-        return {"available": False, "resolved": False, "repo": repo,
+        return {"available": False, "replied": False, "resolved": False, "repo": repo,
+                "pull_number": number, "reason": error}
+    comment, error = _reply(host, thread_id, reply)
+    if error:
+        return {"available": False, "replied": False, "resolved": False, "repo": repo,
                 "pull_number": number, "reason": error}
     resolved, error = _resolve(host, thread_id)
-    return {"available": not bool(error), "resolved": resolved, "repo": repo,
-            "pull_number": number, "thread_id": thread_id, "reason": error}
+    return {"available": not bool(error), "replied": True, "resolved": resolved, "repo": repo,
+            "pull_number": number, "thread_id": thread_id, "comment_url": (comment or {}).get("url"),
+            "resolution_error": error}

@@ -1121,3 +1121,85 @@ def check_env0_environment_gates_and_apply(args: dict[str,Any]) -> dict[str,Any]
     except RuntimeError as exc:
         return {"available":False,"applied":False,"deployment_id":deployment_id or None,
                 "gates":gates.get("gates",[]),"reason":str(exc)}
+
+
+def approve_env0_named_destroys(args: dict[str, Any]) -> dict[str, Any]:
+    """Approve an Env0 plan only when its exact destructive addresses are named."""
+    deployment_id = str(args.get("deployment_id") or "").strip()
+    environment_id = str(args.get("environment_id") or "").strip()
+    revision = str(args.get("revision") or "").strip()
+    for name, value in (("deployment_id", deployment_id), ("environment_id", environment_id),
+                        ("revision", revision)):
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,256}", value):
+            raise ValueError(f"{name} contains unsupported characters")
+    expected = args.get("expected_destroy_addresses")
+    if not isinstance(expected, list) or not expected or len(expected) > 500:
+        raise ValueError("expected_destroy_addresses must contain between 1 and 500 addresses")
+    addresses: list[str] = []
+    for address in expected:
+        if not isinstance(address, str) or not address.strip() or len(address) > 512 or any(ord(ch) < 32 for ch in address):
+            raise ValueError("expected_destroy_addresses contains an invalid address")
+        addresses.append(address.strip())
+    if len(set(addresses)) != len(addresses):
+        raise ValueError("expected_destroy_addresses must not contain duplicates")
+    dry_run = bool(args.get("dry_run", True))
+    confirm = bool(args.get("confirm", False))
+    base, auth = _env0_auth()
+    if not base or not auth:
+        return {"available": False, "approved": False,
+                "reason": "Set ENV0_API_KEY and ENV0_API_SECRET to use the Env0 API"}
+    try:
+        deployment = _env0_deployment_record(base, auth, deployment_id)
+        actual_environment = str(deployment.get("environmentId") or "")
+        actual_revision = str(deployment.get("revision") or deployment.get("revisionId") or "")
+        status = str(deployment.get("status") or "").upper().replace(" ", "_")
+        plan = deployment.get("plan") if isinstance(deployment.get("plan"), dict) else None
+        changes = (plan.get("resourceChanges") or plan.get("resource_changes")) if plan else None
+        if not isinstance(changes, list) or len(changes) > 5000:
+            return {"available": True, "approved": False, "dry_run": dry_run,
+                    "deployment_id": deployment_id, "reason": "Deployment has no bounded structured resource change plan"}
+        destructive: set[str] = set()
+        malformed: list[str] = []
+        for change in changes:
+            if not isinstance(change, dict):
+                malformed.append("<invalid-change-record>")
+                continue
+            raw_actions = change.get("action", change.get("actions"))
+            actions = [raw_actions] if isinstance(raw_actions, str) else raw_actions if isinstance(raw_actions, list) else []
+            if not {str(action).casefold() for action in actions} & {"delete", "destroy", "replace", "recreate"}:
+                continue
+            address = next((change.get(key) for key in ("address", "path", "name", "id")
+                            if isinstance(change.get(key), str) and change.get(key).strip()), None)
+            if not address or any(ord(ch) < 32 for ch in address) or len(address) > 512:
+                malformed.append("<destructive-change-without-address>")
+            else:
+                destructive.add(address.strip())
+        expected_set = set(addresses)
+        gates = {
+            "environment_match": actual_environment == environment_id,
+            "revision_match": bool(actual_revision) and actual_revision == revision,
+            "waiting_for_user": status == "WAITING_FOR_USER",
+            "plan_available": isinstance(changes, list),
+            "destroy_addresses_match": destructive == expected_set and not malformed,
+        }
+        result: dict[str, Any] = {
+            "available": True, "approved": False, "dry_run": dry_run, "confirmed": confirm,
+            "deployment_id": deployment_id, "environment_id": actual_environment or None,
+            "revision": actual_revision or None, "status": status or None,
+            "expected_destroy_addresses": sorted(expected_set),
+            "observed_destroy_addresses": sorted(destructive),
+            "malformed_destructive_changes": malformed[:100], "gates": gates,
+            "ready": all(gates.values()),
+        }
+        if not result["ready"]:
+            result["reason"] = "The live deployment does not match the requested environment, revision, status, and destroy addresses."
+            return result
+        if dry_run or not confirm:
+            result["confirmation_required"] = "Set dry_run=false and confirm=true to approve this exact Env0 deployment."
+            return result
+        _api_write(base, "PUT", "/environments/deployments/" + quote(deployment_id, safe=""), auth)
+        result.update(approved=True, dry_run=False, status="approval_submitted")
+        return result
+    except RuntimeError as exc:
+        return {"available": False, "approved": False, "deployment_id": deployment_id,
+                "reason": str(exc)}

@@ -119,6 +119,7 @@ _CORE_TOOLS = {
     "approve_other_authors_prs",
     "add_db_info_entry",
     "append_ec2_authorized_key_via_ssm",
+    "approve_env0_named_destroys",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -516,6 +517,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from env0_tools import check_env0_environment_gates_and_apply
 
         return check_env0_environment_gates_and_apply(args)
+    if spec.name == "approve_env0_named_destroys":
+        from env0_tools import approve_env0_named_destroys
+
+        return approve_env0_named_destroys(args)
     if spec.name == "check_gcp_connection_headroom":
         from gcp_connection_tools import check_gcp_connection_headroom
 

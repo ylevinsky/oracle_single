@@ -113,6 +113,7 @@ _CORE_TOOLS = {
     "claude_plugin_install",
     "cleanup_e2e_aws_staging_servers",
     "cleanup_e2e_azure_staging_servers",
+    "comment_jira_issue",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -534,6 +535,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from azure_staging_tools import cleanup_e2e_azure_staging_servers
 
         return cleanup_e2e_azure_staging_servers(args)
+    if spec.name == "comment_jira_issue":
+        from jira_tools import comment_jira_issue
+
+        return comment_jira_issue(args)
     if spec.name == "fix_brew_path_shadow":
         from brew_tools import fix_brew_path_shadow
 

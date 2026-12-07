@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred eighteen contracts dispatch
+arguments against the source JSON Schemas. Three hundred nineteen contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -151,6 +151,9 @@ staging tags, AWS account, Env0 environment, and resource names in the latest En
 is dry-run by default and requires confirmation before Env0 receives a destroy request.
 `cleanup_e2e_azure_staging_servers` reports the Azure primary and direct replicas, checks source IDs,
 customer/staging tags, and Ready state, and lists deletion blockers without deleting resources.
+`comment_jira_issue` previews by default and posts an Atlassian Document Format comment through
+Jira Cloud REST API v3 only when `dry_run=false` and `confirm=true`; configure `JIRA_BASE_URL`,
+`JIRA_API_TOKEN`, and `JIRA_EMAIL` (or pass `jira_email`).
 `fix_brew_path_shadow` finds earlier PATH entries hiding executables installed by a Homebrew formula;
 it previews by default, and moving the shadowing files to adjacent backup names requires confirmation.
 `list_organization_ec2_instances` lists bounded EC2 instance metadata for one explicitly

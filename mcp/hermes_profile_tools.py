@@ -100,3 +100,35 @@ def hermes_profile(args: dict[str,Any]) -> dict[str,Any]:
                 "reason":"Hermes CLI command failed; diagnostic output suppressed"}
     return {"available":True,"action":action,"dry_run":dry_run,"changed":mutation,
             "output":output,"truncated":len(result.stdout)>20_000}
+
+
+def configure_hermes_bots(args: dict[str, Any]) -> dict[str, Any]:
+    profiles = args.get("profiles")
+    if not isinstance(profiles, list) or not profiles:
+        raise ValueError("profiles must be a non-empty array of Hermes profile names")
+    if any(not isinstance(profile, str) or not _PROFILE_RE.fullmatch(profile) or profile == "default" for profile in profiles):
+        raise ValueError("profiles must contain non-default profile names using letters, numbers, underscores, and hyphens")
+    if len(set(profiles)) != len(profiles):
+        raise ValueError("profiles must not contain duplicates")
+    clone_from = str(args.get("clone_from") or "default").strip()
+    if not _PROFILE_RE.fullmatch(clone_from):
+        raise ValueError("clone_from must be a simple Hermes profile name")
+    dry_run = bool(args.get("dry_run", True))
+    confirm = bool(args.get("confirm", False))
+    results = []
+    for profile in profiles:
+        result = hermes_profile({
+            "action": "create", "name": profile, "clone_from": clone_from,
+            "dry_run": dry_run, "confirm": confirm,
+        })
+        results.append({"profile": profile, **result})
+        if not result.get("available", True):
+            break
+    return {
+        "available": all(item.get("available", True) for item in results),
+        "dry_run": dry_run,
+        "changed": sum(bool(item.get("changed")) for item in results),
+        "requested": len(profiles),
+        "processed": len(results),
+        "results": results,
+    }

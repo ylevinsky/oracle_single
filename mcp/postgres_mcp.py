@@ -114,6 +114,7 @@ _CORE_TOOLS = {
     "cleanup_e2e_aws_staging_servers",
     "cleanup_e2e_azure_staging_servers",
     "comment_jira_issue",
+    "configure_hermes_bots",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -539,6 +540,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from jira_tools import comment_jira_issue
 
         return comment_jira_issue(args)
+    if spec.name == "configure_hermes_bots":
+        from hermes_profile_tools import configure_hermes_bots
+
+        return configure_hermes_bots(args)
     if spec.name == "fix_brew_path_shadow":
         from brew_tools import fix_brew_path_shadow
 

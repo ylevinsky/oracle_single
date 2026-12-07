@@ -126,6 +126,7 @@ _CORE_TOOLS = {
     "list_azure_support_tickets",
     "create_azure_support_ticket",
     "create_aws_support_case",
+    "create_gcp_support_case",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -800,6 +801,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from gcp_support_tools import get_gcp_support_case_comments
 
         return get_gcp_support_case_comments(args)
+    if spec.name == "create_gcp_support_case":
+        from gcp_support_tools import create_gcp_support_case
+
+        return create_gcp_support_case(args)
     if spec.name == "capture_azure_flexible_primary_flags":
         from azure_tools import capture_azure_flexible_primary_flags
 

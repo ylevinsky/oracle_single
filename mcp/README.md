@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred thirty-one contracts dispatch
+arguments against the source JSON Schemas. Three hundred thirty-two contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -183,6 +183,9 @@ diagnostic consent values.
 `create_aws_support_case` previews by default, maps the documented customer-service issue choice to
 the AWS Support API value, stores request input temporarily instead of exposing message text in CLI
 arguments, and requires `dry_run=false` plus `confirm=true` to create a case.
+`create_gcp_support_case` previews by default and requires `dry_run=false` plus `confirm=true` to
+create a Google Cloud Support case; it maps priority choices to P1-P4 and reports case metadata only.
+Quota requests are rejected because the Support API case-create endpoint has no quota-request field.
 `fix_brew_path_shadow` finds earlier PATH entries hiding executables installed by a Homebrew formula;
 it previews by default, and moving the shadowing files to adjacent backup names requires confirmation.
 `list_organization_ec2_instances` lists bounded EC2 instance metadata for one explicitly

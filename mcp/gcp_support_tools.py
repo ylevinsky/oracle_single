@@ -64,6 +64,102 @@ def _get(path: str, token: str, query: dict[str,str]|None=None) -> dict[str,Any]
     return value
 
 
+def _post(path: str, token: str, payload: dict[str,Any]) -> dict[str,Any]:
+    url="https://cloudsupport.googleapis.com/v2/"+path.lstrip("/")
+    request=Request(url,data=json.dumps(payload,separators=(",",":" )).encode("utf-8"),
+                    headers={"Authorization":"Bearer "+token,"Accept":"application/json",
+                             "Content-Type":"application/json"},method="POST")
+    try:
+        with urlopen(request,timeout=45) as response:
+            raw=response.read(1_000_001)
+    except HTTPError as exc:
+        raise RuntimeError(f"Google Cloud Support API request failed (HTTP {exc.code})") from None
+    except (URLError,TimeoutError,OSError) as exc:
+        raise RuntimeError(f"Google Cloud Support API request failed ({type(exc).__name__})") from None
+    if len(raw)>1_000_000:
+        raise RuntimeError("Google Cloud Support API response exceeded the 1 MB limit")
+    try:
+        value=json.loads(raw.decode("utf-8"))
+    except (UnicodeError,ValueError):
+        raise RuntimeError("Google Cloud Support API returned invalid JSON") from None
+    if not isinstance(value,dict):
+        raise RuntimeError("Google Cloud Support API returned an unexpected response")
+    return value
+
+
+def create_gcp_support_case(args: dict[str,Any]) -> dict[str,Any]:
+    project_id=str(args.get("project_id") or "").strip()
+    if not _PROJECT_RE.fullmatch(project_id):
+        raise ValueError("project_id contains unsupported characters")
+    display_name=str(args.get("display_name") or args.get("title") or "").strip()
+    description=str(args.get("description") or "")
+    classification_id=str(args.get("classification_id") or "").strip()
+    if not display_name or len(display_name)>160:
+        raise ValueError("display_name (or title) must contain 1 to 160 characters")
+    if not description.strip() or len(description)>32000:
+        raise ValueError("description must contain 1 to 32000 characters")
+    if not classification_id or len(classification_id)>512 or any(ord(ch)<32 for ch in classification_id):
+        raise ValueError("classification_id must contain 1 to 512 printable characters")
+    if args.get("quota_request"):
+        raise ValueError("quota_request is not supported by Google Cloud Support cases.create; use the quota adjustment workflow")
+    priority_choice=str(args.get("priority") or "private-choice-3")
+    priorities={"private-choice-1":"P1","private-choice-2":"P2",
+                "private-choice-3":"P3","private-choice-4":"P4"}
+    if priority_choice not in priorities:
+        raise ValueError("priority must be one of private-choice-1 through private-choice-4")
+    time_zone=str(args.get("time_zone") or "").strip()
+    if len(time_zone)>128 or any(ord(ch)<32 for ch in time_zone):
+        raise ValueError("time_zone is invalid or too long")
+    subscribers=args.get("subscriber_email_addresses") or []
+    if not isinstance(subscribers,list) or len(subscribers)>20:
+        raise ValueError("subscriber_email_addresses must contain at most 20 addresses")
+    normalized=[]
+    for item in subscribers:
+        email=str(item).strip()
+        if len(email)>254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email):
+            raise ValueError("subscriber_email_addresses contains an invalid address")
+        if email.casefold() not in {x.casefold() for x in normalized}:
+            normalized.append(email)
+    contact_email=str(args.get("contact_email") or "").strip()
+    if contact_email and (len(contact_email)>254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",contact_email)):
+        raise ValueError("contact_email is invalid")
+    test_case=bool(args.get("test_case",False))
+    if args.get("dry_run",True):
+        return {"created":False,"dry_run":True,"project_id":project_id,
+                "display_name":display_name,"classification_id":classification_id,
+                "priority":priorities[priority_choice],"test_case":test_case,
+                "subscriber_count":len(normalized),
+                "include_default_subscriber":bool(args.get("include_default_subscriber",False)),
+                "message":"Preview only; pass dry_run=false and confirm=true to create the case."}
+    if not args.get("confirm",False):
+        raise ValueError("confirm=true is required when dry_run=false")
+    token,error=_access_token()
+    if error:
+        return {"created":False,"project_id":project_id,"reason":error}
+    case_payload: dict[str,Any]={
+        "displayName":display_name,
+        "description":description,
+        "classification":{"id":classification_id},
+        "priority":priorities[priority_choice],
+        "testCase":test_case,
+    }
+    if time_zone:
+        case_payload["timeZone"]=time_zone
+    if normalized:
+        case_payload["subscriberEmailAddresses"]=normalized
+    if contact_email:
+        case_payload["contactEmail"]=contact_email
+    created=_post(f"projects/{project_id}/cases",token,case_payload)
+    name=str(created.get("name") or "")
+    if not re.fullmatch(rf"projects/{re.escape(project_id)}/cases/\d+",name):
+        raise RuntimeError("Google Cloud Support API returned a case with an invalid resource name")
+    return {"created":True,"project_id":project_id,"case_name":name,
+            "display_name":str(created.get("displayName") or display_name),
+            "priority":str(created.get("priority") or priorities[priority_choice]),
+            "state":created.get("state"),"create_time":created.get("createTime"),
+            "test_case":bool(created.get("testCase",test_case))}
+
+
 def get_gcp_support_case_comments(args: dict[str,Any]) -> dict[str,Any]:
     project_id=str(args.get("project_id") or "").strip()
     if not _PROJECT_RE.fullmatch(project_id):

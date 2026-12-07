@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred thirty-two contracts dispatch
+arguments against the source JSON Schemas. Three hundred thirty-three contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -200,6 +200,8 @@ through the Support REST API and accepts only same-ticket continuation links.
 `get_gcp_support_case_comments` reads one bounded page of Google Cloud Support comments using an
 access token from GOOGLE_OAUTH_ACCESS_TOKEN or `gcloud auth print-access-token`; it can resolve a
 case by its exact display name and optionally returns selected case metadata.
+`onepassword_status` reports the 1Password CLI version, active account URL and email, and accessible
+vault names; CLI diagnostics and secret values are suppressed.
 `hermes_profile` lists profiles and previews profile create/delete/rename/identity-repair actions;
 mutating commands require dry_run=false and confirm=true, and default-profile deletion or rename is blocked.
 `hermes_update` reports the installed version and runs Hermes' update check for status; an actual

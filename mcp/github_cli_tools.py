@@ -485,3 +485,43 @@ def list_open_prs_not_by_me(args: dict[str, Any]) -> dict[str, Any]:
     return {"available": not errors or bool(results), "owner": owner or None,
             "repositories_checked": len(selected[:100]), "count": len(results), "pull_requests": results,
             "errors": errors, "truncated": len(results) >= limit or len(selected) > 100}
+
+
+def approve_other_authors_prs(args: dict[str, Any]) -> dict[str, Any]:
+    """Select eligible open PRs and approve them only after explicit confirmation."""
+    dry_run = bool(args.get("dry_run", True))
+    confirm = bool(args.get("confirm", False))
+    comment = str(args.get("comment") or "")
+    if len(comment) > 60000 or "\0" in comment:
+        raise ValueError("comment must be at most 60000 characters and contain no NUL bytes")
+    candidates = list_open_prs_not_by_me({
+        "owner": args.get("owner"), "repos": args.get("repos"),
+        "limit": args.get("limit", 50),
+        "requested_reviewer_only": args.get("requested_reviewer_only", False),
+        "exclude_already_approved_by_me": args.get("exclude_already_approved_by_me", True),
+        "exclude_already_approved": args.get("exclude_already_approved", True),
+        "db_only": args.get("db_only", True), "include_drafts": False,
+    })
+    pull_requests = candidates.get("pull_requests", [])
+    result = {**candidates, "dry_run": dry_run, "confirmed": confirm,
+              "approved": [], "approval_results": []}
+    if dry_run or not confirm:
+        result["confirmation_required"] = "Set dry_run=false and confirm=true to submit approvals."
+        return result
+    for pull in pull_requests:
+        repo, number = pull.get("repo"), pull.get("number")
+        if not isinstance(repo, str) or not isinstance(number, int) or isinstance(number, bool) or number < 1:
+            result["approval_results"].append({"repo": repo, "number": number, "approved": False,
+                                                "reason": "GitHub returned an invalid pull request identity"})
+            continue
+        command = ["pr", "review", str(number), "--repo", _repo(repo), "--approve"]
+        if comment.strip():
+            command.extend(["--body", comment])
+        code, output = _gh(command, timeout=120)
+        row = {"repo": repo, "number": number, "approved": code == 0,
+               "result": output[:1000] if code == 0 else None,
+               "reason": output if code else None}
+        result["approval_results"].append(row)
+        if code == 0:
+            result["approved"].append({"repo": repo, "number": number})
+    return result

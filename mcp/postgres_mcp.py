@@ -116,6 +116,7 @@ _CORE_TOOLS = {
     "cleanup_e2e_azure_staging_servers",
     "comment_jira_issue",
     "configure_hermes_bots",
+    "approve_other_authors_prs",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -690,8 +691,8 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from tofu_tools import tofu_provider_schema_probe
 
         return tofu_provider_schema_probe(args)
-    if spec.name in {"get_pull_request_diff", "get_github_actions_job_log", "create_pull_request", "direct_squash_merge_pr", "list_open_authored_prs", "post_pr_comment", "enable_pr_squash_auto_merge", "list_open_prs_not_by_me"}:
-        from github_cli_tools import create_pull_request, direct_squash_merge_pr, enable_pr_squash_auto_merge, get_github_actions_job_log, get_pull_request_diff, list_open_authored_prs, list_open_prs_not_by_me, post_pr_comment
+    if spec.name in {"get_pull_request_diff", "get_github_actions_job_log", "create_pull_request", "direct_squash_merge_pr", "list_open_authored_prs", "post_pr_comment", "enable_pr_squash_auto_merge", "list_open_prs_not_by_me", "approve_other_authors_prs"}:
+        from github_cli_tools import approve_other_authors_prs, create_pull_request, direct_squash_merge_pr, enable_pr_squash_auto_merge, get_github_actions_job_log, get_pull_request_diff, list_open_authored_prs, list_open_prs_not_by_me, post_pr_comment
 
         handler={"get_pull_request_diff":get_pull_request_diff,
                  "get_github_actions_job_log":get_github_actions_job_log,
@@ -699,6 +700,7 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                  "direct_squash_merge_pr":direct_squash_merge_pr,
                  "list_open_authored_prs":list_open_authored_prs,
                  "list_open_prs_not_by_me":list_open_prs_not_by_me,
+                 "approve_other_authors_prs":approve_other_authors_prs,
                  "post_pr_comment":post_pr_comment,
                  "enable_pr_squash_auto_merge":enable_pr_squash_auto_merge}[spec.name]
         return handler(args)

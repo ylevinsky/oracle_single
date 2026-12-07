@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred twenty-five contracts dispatch
+arguments against the source JSON Schemas. Three hundred twenty-eight contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -169,6 +169,11 @@ single configured `POSTGRES_COMMON_DB_INFO_REGISTRY_FILES` file, and requires `d
 append command through SSM only to a running, online managed instance when `dry_run=false` and `confirm=true`.
 `approve_env0_named_destroys` approves only an existing `WAITING_FOR_USER` deployment whose live
 environment, revision, and complete set of destructive resource addresses match the request.
+`slack_bot_send_message` posts through Slack Web API using `SLACK_BOT_TOKEN` (and optional
+`SLACK_DEFAULT_CHANNEL`); `announce_pr_approval` confirms through GitHub CLI that the PR has an
+approved review decision, then sends the announcement. Both tools support previews with `dry_run=true`.
+`report_not_approved_prs_to_slack` reports eligible open pull requests, refuses partial reports when
+repository scans fail, and can preview or skip empty reports before posting.
 `fix_brew_path_shadow` finds earlier PATH entries hiding executables installed by a Homebrew formula;
 it previews by default, and moving the shadowing files to adjacent backup names requires confirmation.
 `list_organization_ec2_instances` lists bounded EC2 instance metadata for one explicitly

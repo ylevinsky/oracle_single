@@ -120,6 +120,9 @@ _CORE_TOOLS = {
     "add_db_info_entry",
     "append_ec2_authorized_key_via_ssm",
     "approve_env0_named_destroys",
+    "announce_pr_approval",
+    "slack_bot_send_message",
+    "report_not_approved_prs_to_slack",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -716,6 +719,12 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                  "post_pr_comment":post_pr_comment,
                  "enable_pr_squash_auto_merge":enable_pr_squash_auto_merge}[spec.name]
         return handler(args)
+    if spec.name in {"announce_pr_approval", "slack_bot_send_message", "report_not_approved_prs_to_slack"}:
+        from slack_tools import announce_pr_approval, report_not_approved_prs_to_slack, slack_bot_send_message
+
+        return {"announce_pr_approval": announce_pr_approval,
+                "slack_bot_send_message": slack_bot_send_message,
+                "report_not_approved_prs_to_slack": report_not_approved_prs_to_slack}[spec.name](args)
     if spec.name == "inspect_db_pull_request":
         from pr_db_inspection import inspect_db_pull_request
 

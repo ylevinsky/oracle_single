@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred twenty-nine contracts dispatch
+arguments against the source JSON Schemas. Three hundred thirty contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -176,6 +176,10 @@ approved review decision, then sends the announcement. Both tools support previe
 repository scans fail, and can preview or skip empty reports before posting.
 `list_azure_support_tickets` lists ticket metadata across one or up to 50 enabled subscriptions and
 supports exact contact-email or signed-in-user filtering; it does not return ticket descriptions.
+`create_azure_support_ticket` previews by default and requires `dry_run=false` plus `confirm=true`
+to submit a ticket through Azure Support REST API 2024-04-01; asynchronous submissions are reported
+as submitted until Azure returns a ticket resource. The API currently does not honor submitted
+diagnostic consent values.
 `fix_brew_path_shadow` finds earlier PATH entries hiding executables installed by a Homebrew formula;
 it previews by default, and moving the shadowing files to adjacent backup names requires confirmation.
 `list_organization_ec2_instances` lists bounded EC2 instance metadata for one explicitly

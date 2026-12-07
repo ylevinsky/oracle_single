@@ -125,6 +125,7 @@ _CORE_TOOLS = {
     "report_not_approved_prs_to_slack",
     "list_azure_support_tickets",
     "create_azure_support_ticket",
+    "create_aws_support_case",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -791,6 +792,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from azure_support_create_tools import create_azure_support_ticket
 
         return create_azure_support_ticket(args)
+    if spec.name == "create_aws_support_case":
+        from aws_support_create_tools import create_aws_support_case
+
+        return create_aws_support_case(args)
     if spec.name == "get_gcp_support_case_comments":
         from gcp_support_tools import get_gcp_support_case_comments
 

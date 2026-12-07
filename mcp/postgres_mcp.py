@@ -128,6 +128,7 @@ _CORE_TOOLS = {
     "create_aws_support_case",
     "create_gcp_support_case",
     "onepassword_status",
+    "list_gcp_old_network_arch_instances",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -810,6 +811,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from onepassword_tools import onepassword_status
 
         return onepassword_status(args)
+    if spec.name == "list_gcp_old_network_arch_instances":
+        from gcp_sql_tools import list_gcp_old_network_arch_instances
+
+        return list_gcp_old_network_arch_instances(args)
     if spec.name == "capture_azure_flexible_primary_flags":
         from azure_tools import capture_azure_flexible_primary_flags
 

@@ -123,6 +123,7 @@ _CORE_TOOLS = {
     "announce_pr_approval",
     "slack_bot_send_message",
     "report_not_approved_prs_to_slack",
+    "list_azure_support_tickets",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -781,6 +782,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from azure_tools import get_azure_support_ticket_communications
 
         return get_azure_support_ticket_communications(args)
+    if spec.name == "list_azure_support_tickets":
+        from azure_support_list_tools import list_azure_support_tickets
+
+        return list_azure_support_tickets(args)
     if spec.name == "get_gcp_support_case_comments":
         from gcp_support_tools import get_gcp_support_case_comments
 

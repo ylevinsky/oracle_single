@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred twenty contracts dispatch
+arguments against the source JSON Schemas. Three hundred twenty-one contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -52,6 +52,9 @@ each failure without hiding earlier results. Local file changes are dry-run by
 default and require explicit confirmation. Local document helpers include
 bounded text extraction and PDF reader fallbacks. Skill link removal is dry-run
 first, preserves real directories by default, and requires confirmation for changes.
+`get_prompt_template` reads the bundled [PostgreSQL operations request template](spec/postgres-ops-request-template.md).
+It can return the full template, its headings, or the section matching a heading keyword.
+It does not read agent configuration or require a database connection.
 Global configuration audit compares only detected client roots and returns fingerprints,
 rule and skill inventories, and hook counts without file contents. Global skill sync uses
 a configured source/store and target homes, stages each copy

@@ -24,6 +24,7 @@ _CORE_TOOLS = {
     "delete_document",
     "fetch_neighbors",
     "get_document",
+    "get_prompt_template",
     "hybrid_search",
     "full_text_search",
     "fuzzy_search",
@@ -445,6 +446,10 @@ def _chunks(text: str, size: int = 1200, overlap: int = 150) -> list[str]:
 
 
 def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
+    if spec.name == "get_prompt_template":
+        from pg_ops_template_tools import get_prompt_template
+
+        return get_prompt_template(args)
     if spec.name in _SESSION_TOOLS:
         return _run_session(spec.name, args)
     if spec.name in _POSTGRES_TOOLS:

@@ -233,3 +233,86 @@ def add_db_entry(args: dict[str, Any]) -> dict[str, Any]:
 
 def remove_db_entry(args: dict[str, Any]) -> dict[str, Any]:
     return _edit(args, remove=True)
+
+
+def add_db_info_entry(args: dict[str, Any]) -> dict[str, Any]:
+    environment = args.get("environment")
+    if environment not in {"production", "staging", "development"}:
+        raise ValueError("environment must be production, staging, or development")
+    region = _key(args.get("region"), "region")
+    resource = _key(args.get("cloud_resource_name"), "cloud_resource_name")
+    record: dict[str, Any] = {
+        "environment": environment,
+        "region": region,
+        "cloud_resource_name": resource,
+        "port": args.get("port", 5432),
+        "type": args.get("type", "postgresql"),
+    }
+    allowed = (
+        "hostname", "password_from", "username", "port", "type", "cloud_service_name",
+        "ssl_enabled", "pgbouncer_enabled", "pgbouncer_endpoint", "dr_hostname", "rdr_hostname",
+    )
+    for name in allowed:
+        if name not in args or args[name] is None:
+            continue
+        value = args[name]
+        if name in {"hostname", "password_from", "username", "type", "cloud_service_name",
+                    "pgbouncer_endpoint", "dr_hostname", "rdr_hostname"}:
+            if not isinstance(value, str) or not value.strip() or len(value) > 2048 or "\x00" in value:
+                raise ValueError(f"{name} must be a non-empty string of at most 2048 characters")
+            value = value.strip()
+        elif name == "port":
+            if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 65535:
+                raise ValueError("port must be an integer from 1 to 65535")
+        elif not isinstance(value, bool):
+            raise ValueError(f"{name} must be a boolean")
+        record[name] = value
+    if record.get("type", "postgresql") not in {"postgresql", "mysql"}:
+        raise ValueError("type must be postgresql or mysql")
+
+    configured = os.environ.get("POSTGRES_COMMON_DB_INFO_REGISTRY_FILES", "")
+    paths = [Path(item.strip()).expanduser() for item in configured.split(os.pathsep) if item.strip()]
+    if len(paths) != 1:
+        return {"available": False, "changed": False,
+                "reason": "Set POSTGRES_COMMON_DB_INFO_REGISTRY_FILES to exactly one registry file."}
+    path = paths[0]
+    if path.is_symlink() or getattr(path, "is_junction", lambda: False)() or not path.is_file():
+        return {"available": False, "changed": False,
+                "reason": "The configured DB info registry must be an existing regular file."}
+    path = path.resolve()
+    if path.stat().st_size > 10 * 1024 * 1024:
+        raise ValueError("DB info registry exceeds the 10 MB limit")
+    if path.suffix.casefold() not in {".json", ".toml", ".yaml", ".yml"}:
+        return {"available": False, "changed": False,
+                "reason": "DB info registry writes support JSON, TOML, YAML, and YML files."}
+    document = _load(path)
+    if not isinstance(document, dict):
+        raise ValueError("DB info registry root must be an object")
+    from database_registry_tools import _walk_records
+
+    duplicate = next((existing for _, existing in _walk_records(document)
+                      if str(existing.get("environment", "")).casefold() == environment
+                      and str(existing.get("region", "")).casefold() == region.casefold()
+                      and str(existing.get("cloud_resource_name", "")).casefold() == resource.casefold()), None)
+    result: dict[str, Any] = {"available": True, "changed": False, "dry_run": bool(args.get("dry_run", True)),
+                              "confirmed": bool(args.get("confirm", False)), "file": str(path),
+                              "identity": {"environment": environment, "region": region,
+                                           "cloud_resource_name": resource},
+                              "duplicate": duplicate is not None}
+    if duplicate is not None:
+        result["reason"] = "An entry with the same environment, region, and resource name already exists."
+        return result
+    result["entry"] = _redact(record)
+    if result["dry_run"] or not result["confirmed"]:
+        result["reason"] = "Set dry_run=false and confirm=true to write the entry."
+        return result
+    entries = document.get("db_info_entries")
+    if entries is None:
+        document["db_info_entries"] = [record]
+    elif isinstance(entries, list):
+        entries.append(record)
+    else:
+        raise ValueError("db_info_entries must be a list when present")
+    _write_atomic(path, _serialize(path, document))
+    result.update(changed=True, dry_run=False)
+    return result

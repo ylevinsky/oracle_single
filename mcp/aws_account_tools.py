@@ -3,6 +3,7 @@ from __future__ import annotations
 import configparser
 from datetime import date, datetime
 import json
+import math
 import os
 import re
 import shutil
@@ -1050,3 +1051,58 @@ def rds_postgresql_log_auth_failures(args: dict[str, Any]) -> dict[str, Any]:
             "log_files_scanned": len(selected), "log_files_with_errors": errors,
             "matches": matches[:max_lines], "match_count": min(len(matches), max_lines),
             "truncated": len(matches) > max_lines, "auto_login_attempted": login_attempted}
+
+
+def request_aws_service_quota_increase(args: dict[str, Any]) -> dict[str, Any]:
+    service_code = str(args.get("service_code") or "").strip()
+    quota_code = str(args.get("quota_code") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", service_code):
+        raise ValueError("service_code contains unsupported characters")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", quota_code):
+        raise ValueError("quota_code contains unsupported characters")
+    desired = args.get("desired_value")
+    if isinstance(desired, bool) or not isinstance(desired, (int, float)) or not math.isfinite(float(desired)) or desired <= 0:
+        raise ValueError("desired_value must be a finite positive number")
+    desired = float(desired)
+    region_arg = str(args.get("region") or "").strip()
+    if not _REGION_RE.fullmatch(region_arg):
+        raise ValueError("region contains unsupported characters")
+    project_name = str(args.get("project_name") or "").strip()
+    profile_arg = str(args.get("profile") or os.environ.get("AWS_PROFILE") or "").strip()
+    if project_name:
+        profile, region, error = _resolve_project(project_name, profile_arg, region_arg)
+        if error:
+            return {"available": False, "project_name": project_name, "region": region_arg,
+                    "service_code": service_code, "quota_code": quota_code, "reason": error}
+    else:
+        profile = profile_arg or "default"
+        region = region_arg
+        if not _PROFILE_RE.fullmatch(profile):
+            raise ValueError("profile contains unsupported characters")
+    summary = {"project_name": project_name or None, "profile": profile, "region": region,
+               "service_code": service_code, "quota_code": quota_code, "desired_value": desired}
+    if args.get("dry_run", True):
+        return {"available": True, "requested": False, "dry_run": True, **summary,
+                "message": "Preview only; pass dry_run=false and confirm=true to submit the quota request."}
+    if not args.get("confirm", False):
+        raise ValueError("confirm=true is required when dry_run=false")
+    aws = shutil.which("aws")
+    if not aws:
+        return {"available": False, "requested": False, **summary, "reason": "AWS CLI was not found"}
+    account_id, error, login_attempted = _identity(aws, profile, region, auto_login=False)
+    if error:
+        return {"available": False, "requested": False, **summary, "reason": error,
+                "auto_login_attempted": login_attempted}
+    response, error = _run(aws, ["service-quotas", "request-service-quota-increase",
+                                 "--service-code", service_code, "--quota-code", quota_code,
+                                 "--desired-value", format(desired, ".15g")], profile, region, 90)
+    if error:
+        return {"available": False, "requested": False, **summary, "account_id": account_id,
+                "reason": error, "auto_login_attempted": login_attempted}
+    requested = response.get("RequestedQuota") if isinstance(response, dict) else None
+    if not isinstance(requested, dict):
+        return {"available": False, "requested": False, **summary, "account_id": account_id,
+                "reason": "AWS returned an unexpected quota request response"}
+    return {"available": True, "requested": True, **summary, "account_id": account_id,
+            "request_id": requested.get("Id"), "status": requested.get("Status"),
+            "quota_arn": requested.get("QuotaArn"), "auto_login_attempted": login_attempted}

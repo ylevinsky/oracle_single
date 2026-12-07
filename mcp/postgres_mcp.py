@@ -130,6 +130,7 @@ _CORE_TOOLS = {
     "onepassword_status",
     "list_gcp_old_network_arch_instances",
     "open_macos_app",
+    "request_aws_service_quota_increase",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -820,6 +821,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from macos_app_tools import open_macos_app
 
         return open_macos_app(args)
+    if spec.name == "request_aws_service_quota_increase":
+        from aws_account_tools import request_aws_service_quota_increase
+
+        return request_aws_service_quota_increase(args)
     if spec.name == "capture_azure_flexible_primary_flags":
         from azure_tools import capture_azure_flexible_primary_flags
 

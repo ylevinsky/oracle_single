@@ -505,6 +505,10 @@ def approve_other_authors_prs(args: dict[str, Any]) -> dict[str, Any]:
     pull_requests = candidates.get("pull_requests", [])
     result = {**candidates, "dry_run": dry_run, "confirmed": confirm,
               "approved": [], "approval_results": []}
+    if candidates.get("errors"):
+        result["partial_scan"] = True
+        result["confirmation_required"] = "Resolve repository scan errors and rerun before submitting approvals."
+        return result
     if dry_run or not confirm:
         result["confirmation_required"] = "Set dry_run=false and confirm=true to submit approvals."
         return result

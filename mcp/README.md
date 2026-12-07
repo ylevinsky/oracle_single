@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred twenty-three contracts dispatch
+arguments against the source JSON Schemas. Three hundred twenty-four contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -165,6 +165,8 @@ database-only filters.
 `add_db_info_entry` previews by default, adds a unique environment/region/resource record to the
 single configured `POSTGRES_COMMON_DB_INFO_REGISTRY_FILES` file, and requires `dry_run=false` plus
 `confirm=true` to write; sensitive-looking fields are redacted in its response.
+`append_ec2_authorized_key_via_ssm` previews a public-key fingerprint and submits an idempotent
+append command through SSM only to a running, online managed instance when `dry_run=false` and `confirm=true`.
 `fix_brew_path_shadow` finds earlier PATH entries hiding executables installed by a Homebrew formula;
 it previews by default, and moving the shadowing files to adjacent backup names requires confirmation.
 `list_organization_ec2_instances` lists bounded EC2 instance metadata for one explicitly

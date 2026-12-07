@@ -118,6 +118,7 @@ _CORE_TOOLS = {
     "configure_hermes_bots",
     "approve_other_authors_prs",
     "add_db_info_entry",
+    "append_ec2_authorized_key_via_ssm",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -527,6 +528,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from aws_kms_tools import check_kms_key_usage
 
         return check_kms_key_usage(args)
+    if spec.name == "append_ec2_authorized_key_via_ssm":
+        from ec2_authorized_key_tools import append_ec2_authorized_key_via_ssm
+
+        return append_ec2_authorized_key_via_ssm(args)
     if spec.name == "check_pr_subregion_influence_and_apply":
         from pr_subregion_tools import check_pr_subregion_influence_and_apply
 

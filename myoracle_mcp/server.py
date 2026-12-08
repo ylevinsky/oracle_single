@@ -53,6 +53,7 @@ import package_overloads
 import scheduled_task_logon
 import site_backlog
 import rag_status
+import remote_permissions
 
 
 def _ensure_windows_programdata() -> None:
@@ -1162,12 +1163,14 @@ def backup_saved_remote_files(
                 sftp.mkdir(backup)
             except OSError:
                 pass
+            remote_permissions.grant_with_client(client, backup, directory=True)
             copied = []
             for path in paths:
                 target = f"{backup}/{Path(path).name}"
                 with sftp.open(path, "rb") as source, sftp.open(target, "wb") as destination:
                     while chunk := source.read(1024 * 1024):
                         destination.write(chunk)
+                remote_permissions.grant_with_client(client, target, directory=False)
                 copied.append(target)
         finally:
             sftp.close()

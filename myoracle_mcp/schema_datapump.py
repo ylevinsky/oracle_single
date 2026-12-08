@@ -18,6 +18,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Callable
 
+import remote_permissions
+
 _IDENTIFIER = re.compile(r"[A-Z][A-Z0-9_$#]{0,127}")
 _DIRECTORY_PATH = re.compile(r"[A-Za-z]:\\(?:[A-Za-z0-9_ .()-]+\\?)*")
 
@@ -222,6 +224,10 @@ class ParamikoRemote:
             sftp.put(local_path, remote_path)
         finally:
             sftp.close()
+        remote_permissions.grant_with_client(self._client, remote_path, directory=False)
+        remote_permissions.grant_with_client(
+            self._client, str(Path(remote_path.replace("/", "\\")).parent), directory=True
+        )
 
     def read_text(self, remote_path: str) -> str:
         sftp = self._client.open_sftp()
@@ -377,6 +383,11 @@ $dest = Join-Path (Get-PSDrive MYORACLE).Root $env:MYORACLE_NAME
 
     def upload(self, local_path: str, remote_path: str) -> None:
         self._copy(local_path, self.unc(remote_path.replace("/", "\\")))
+        windows_path = remote_path.replace("/", "\\")
+        self.run(remote_permissions.icacls_command(windows_path, directory=False))
+        self.run(
+            remote_permissions.icacls_command(str(Path(windows_path).parent), directory=True)
+        )
 
     def _copy(self, source: str, destination: str) -> None:
         script = r"""
@@ -637,6 +648,9 @@ def copy_schemas(
             target_zip = f"{target_directory}\\{zip_name}"
             target.upload(local_zip, target_zip.replace("\\", "/"))
         target.run(unzip_command(f"{target_directory}\\{zip_name}", target_directory))
+        remote_permissions.grant_via_remote(
+            target, target_directory, directory=True, recursive=True
+        )
         arrived = [name for name in names if name in _users(target, names)]
         if arrived:
             raise RuntimeError(

@@ -8,6 +8,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import remote_permissions
+
 SCP_EXE = Path(r"C:\Windows\System32\OpenSSH\scp.exe")
 SSH_EXE = Path(r"C:\Windows\System32\OpenSSH\ssh.exe")
 CREATE_NO_WINDOW = 0x08000000
@@ -133,6 +135,32 @@ def create_remote_directory(host: str, port: int, username: str, password: str, 
         remote,
     ]
     _check(_run_openssh(command, password), "ssh")
+    grant_remote_permissions(
+        host, port, username, password, remote_directory, directory=True, recursive=True
+    )
+
+
+def grant_remote_permissions(
+    host: str,
+    port: int,
+    username: str,
+    password: str,
+    remote_path: str,
+    *,
+    directory: bool,
+    recursive: bool = False,
+) -> None:
+    if not SSH_EXE.is_file():
+        raise RuntimeError(f"OpenSSH ssh client not found: {SSH_EXE}")
+    command = [
+        str(SSH_EXE),
+        *_openssh_options("-p", port),
+        f"{username}@{host}",
+        remote_permissions.icacls_command(
+            remote_path, directory=directory, recursive=recursive
+        ),
+    ]
+    _check(_run_openssh(command, password), "ssh ACL update")
 
 
 def upload_with_scp(
@@ -147,6 +175,11 @@ def upload_with_scp(
     completed = _run_openssh(scp_command(host, port, username, sources, remote_directory), password)
     _check(completed, "scp")
     remote = remote_directory.rstrip("/")
+    grant_remote_permissions(host, port, username, password, remote, directory=True)
+    for source in sources:
+        grant_remote_permissions(
+            host, port, username, password, f"{remote}/{source.name}", directory=False
+        )
     return {
         "seconds": round(time.perf_counter() - started, 3),
         "uploaded": [f"{remote}/{source.name}" for source in sources],

@@ -51,6 +51,7 @@ _CORE_TOOLS = {
     "azure_cli_login",
     "install_python_package_all",
     "probe_expert_package",
+    "sync_tool_docs",
     "aws_knowledge_call",
     "aws_knowledge_get_regional_availability",
     "aws_knowledge_list_regions",
@@ -743,6 +744,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from python_package_tools import probe_expert_package
 
         return probe_expert_package(args)
+    if spec.name == "sync_tool_docs":
+        from tool_docs_sync import sync_tool_docs
+
+        return sync_tool_docs(args)
     if spec.name.startswith("aws_knowledge_"):
         from aws_knowledge_tools import run as run_aws_knowledge
 

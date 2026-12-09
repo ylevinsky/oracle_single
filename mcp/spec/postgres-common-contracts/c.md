@@ -1373,7 +1373,7 @@
 
 ## exp-copy_designated_db_constraints
 
-Копіює обмеження бази на вибрану ціль незалежно від копіювання індексів і даних.
+Копіює обмеження бази на вибрану ціль незалежно від копіювання індексів і даних. `detach=true` повертає ідентифікатор фонового завдання; його стан читається через `copy_designated_db_constraints_status` у тому самому процесі MCP.
 
 <details><summary>Схема вхідних даних</summary>
 
@@ -1416,6 +1416,28 @@
     "resource",
     "expected_port"
   ],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+## exp-copy_designated_db_constraints_status
+
+Повертає стан фонового копіювання обмежень за `job_id`. Стан зберігається в пам’яті процесу MCP і стає недоступним після його перезапуску.
+
+<details><summary>Схема вхідних даних</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "job_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  },
+  "required": ["job_id"],
   "additionalProperties": false
 }
 ```

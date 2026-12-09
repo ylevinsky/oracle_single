@@ -381,6 +381,7 @@ _POSTGRES_TOOLS = {
     "copy_designated_db_roles",
     "copy_designated_db_indexes",
     "copy_designated_db_constraints",
+    "copy_designated_db_constraints_status",
     "copy_designated_db_table_data",
     "copy_designated_db_database",
     "execute_sql",

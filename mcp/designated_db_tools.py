@@ -7,7 +7,11 @@ import shutil
 import subprocess
 import time
 import re
+import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 from pathlib import Path
+from threading import RLock
 from typing import Any
 
 import psycopg2
@@ -15,6 +19,69 @@ from psycopg2 import sql
 
 
 _REQUIRED = ("engine", "host", "port", "database", "username", "password")
+_CONSTRAINT_JOBS: dict[str, dict[str, Any]] = {}
+_CONSTRAINT_JOBS_LOCK = RLock()
+_CONSTRAINT_JOB_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="designated-constraint-job")
+
+
+def _copy_constraint_job(job_id: str, target: dict[str, Any], missing: list[tuple[tuple[str, str, str], str]],
+                         workers: int) -> None:
+    with _CONSTRAINT_JOBS_LOCK:
+        job = _CONSTRAINT_JOBS.get(job_id)
+        if job is None:
+            return
+        job["status"] = "running"
+        job["started_at"] = datetime.now(timezone.utc)
+    created: list[dict[str, str]] = []
+    failures: list[dict[str, str]] = []
+    try:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="designated-constraint-copy") as pool:
+            futures = {pool.submit(_copy_constraint, target, key, definition): key
+                       for key, definition in missing}
+            for future in as_completed(futures):
+                key = futures[future]
+                try:
+                    future.result()
+                    created.append({"schema": key[0], "table": key[1], "constraint": key[2]})
+                except Exception as exc:
+                    failures.append({"schema": key[0], "table": key[1], "constraint": key[2],
+                                     "error_type": type(exc).__name__})
+                with _CONSTRAINT_JOBS_LOCK:
+                    job = _CONSTRAINT_JOBS.get(job_id)
+                    if job is None:
+                        return
+                    job["completed_count"] = len(created) + len(failures)
+                    job["created"] = list(created[:200])
+                    job["failures"] = list(failures[:200])
+        status = "completed_with_errors" if failures else "completed"
+        with _CONSTRAINT_JOBS_LOCK:
+            job = _CONSTRAINT_JOBS.get(job_id)
+            if job is not None:
+                job.update(status=status, completed_at=datetime.now(timezone.utc),
+                           completed_count=len(created) + len(failures), created_count=len(created),
+                           created=created[:200], failures=failures[:200])
+    except Exception as exc:
+        with _CONSTRAINT_JOBS_LOCK:
+            job = _CONSTRAINT_JOBS.get(job_id)
+            if job is not None:
+                job.update(status="failed", completed_at=datetime.now(timezone.utc),
+                           error_type=type(exc).__name__, completed_count=len(created) + len(failures),
+                           created_count=len(created), created=created[:200], failures=failures[:200])
+
+
+def copy_designated_db_constraints_status(args: dict[str, Any]) -> dict[str, Any]:
+    try:
+        job_id = str(uuid.UUID(str(args.get("job_id", ""))))
+    except (ValueError, AttributeError):
+        raise ValueError("job_id must be a UUID returned by copy_designated_db_constraints") from None
+    with _CONSTRAINT_JOBS_LOCK:
+        job = _CONSTRAINT_JOBS.get(job_id)
+        if job is None:
+            return {"available": False, "job_id": job_id, "status": "not_found",
+                    "reason": "The job may have expired or this MCP process may have restarted."}
+        result = {key: value.isoformat() if isinstance(value, datetime) else value
+                  for key, value in job.items()}
+        return result
 
 
 def _selected_pair(args: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str, str] | None:
@@ -455,9 +522,42 @@ def copy_designated_db_constraints(args: dict[str, Any]) -> dict[str, Any]:
         return {"available": True, "connected": True, "dry_run": True,
                 "confirm_required": not bool(args.get("confirm", False)), "plan": plan}
     if bool(args.get("detach", False)):
-        return {"available": False, "connected": True, "dry_run": False,
-                "plan": plan,
-                "reason": "Detached constraint-copy jobs are not supported by this MCP process"}
+        job_id = str(uuid.uuid4())
+        job = {
+            "available": True,
+            "job_id": job_id,
+            "status": "queued",
+            "created_at": datetime.now(timezone.utc),
+            "started_at": None,
+            "completed_at": None,
+            "total_count": len(missing),
+            "completed_count": 0,
+            "created_count": 0,
+            "workers": workers,
+            "created": [],
+            "failures": [],
+            "plan": plan,
+        }
+        with _CONSTRAINT_JOBS_LOCK:
+            completed = sorted(
+                (key for key, value in _CONSTRAINT_JOBS.items()
+                 if value.get("status") in {"completed", "completed_with_errors", "failed"}),
+                key=lambda key: _CONSTRAINT_JOBS[key]["created_at"],
+            )
+            while len(_CONSTRAINT_JOBS) >= 500 and completed:
+                _CONSTRAINT_JOBS.pop(completed.pop(0), None)
+            if len(_CONSTRAINT_JOBS) >= 500:
+                raise RuntimeError("The in-process constraint job registry is full; wait for jobs to complete and retry")
+            _CONSTRAINT_JOBS[job_id] = job
+        try:
+            _CONSTRAINT_JOB_EXECUTOR.submit(_copy_constraint_job, job_id, target, missing, workers)
+        except Exception:
+            with _CONSTRAINT_JOBS_LOCK:
+                _CONSTRAINT_JOBS.pop(job_id, None)
+            raise
+        return {"available": True, "connected": True, "dry_run": False,
+                "job_id": job_id, "status": "queued", "status_tool": "copy_designated_db_constraints_status",
+                "plan": plan}
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     created: list[dict[str, str]] = []

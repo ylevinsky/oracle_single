@@ -102,6 +102,7 @@
 | [`exp-connection_stats`](postgres-common-contracts/c.md#exp-connection_stats) |  | `database: string` |
 | [`exp-constraint_analysis`](postgres-common-contracts/c.md#exp-constraint_analysis) |  | `checks: string[]`, `schema: string`, `table: string` |
 | [`exp-copy_designated_db_constraints`](postgres-common-contracts/c.md#exp-copy_designated_db_constraints) | `dbname: string`, `expected_port: integer`, `resource: string` | `confirm: boolean`, `connect: boolean`, `detach: boolean`, `dry_run: boolean`, `workers: integer` |
+| [`exp-copy_designated_db_constraints_status`](postgres-common-contracts/c.md#exp-copy_designated_db_constraints_status) | `job_id: string` |  |
 | [`exp-copy_designated_db_database`](postgres-common-contracts/c.md#exp-copy_designated_db_database) | `dbname: string`, `expected_port: integer`, `resource: string` | `confirm: boolean`, `connect: boolean`, `dry_run: boolean`, `timeout_seconds: integer` |
 | [`exp-copy_designated_db_indexes`](postgres-common-contracts/c.md#exp-copy_designated_db_indexes) | `dbname: string`, `expected_port: integer`, `resource: string` | `confirm: boolean`, `connect: boolean`, `dry_run: boolean`, `workers: integer` |
 | [`exp-copy_designated_db_roles`](postgres-common-contracts/c.md#exp-copy_designated_db_roles) | `dbname: string`, `expected_port: integer`, `resource: string` | `confirm: boolean`, `connect: boolean`, `dry_run: boolean`, `workers: integer` |

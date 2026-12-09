@@ -287,6 +287,10 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
         from designated_db_tools import copy_designated_db_constraints
 
         return copy_designated_db_constraints(args)
+    if name == "copy_designated_db_constraints_status":
+        from designated_db_tools import copy_designated_db_constraints_status
+
+        return copy_designated_db_constraints_status(args)
     if name == "copy_designated_db_table_data":
         from designated_db_tools import copy_designated_db_table_data
 

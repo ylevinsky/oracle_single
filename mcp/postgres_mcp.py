@@ -63,6 +63,7 @@ _CORE_TOOLS = {
     "infrastructure_staging_e2e_api_status",
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
+    "test_valkey_auth",
     "sync_tool_docs",
     "aws_knowledge_call",
     "aws_knowledge_get_regional_availability",
@@ -915,6 +916,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from sdm_pool_hotspots_tools import list_sdm_connection_pool_hotspots
 
         return list_sdm_connection_pool_hotspots(args)
+    if spec.name == "test_valkey_auth":
+        from valkey_auth_tools import test_valkey_auth
+
+        return test_valkey_auth(args)
     if spec.name == "sync_tool_docs":
         from tool_docs_sync import sync_tool_docs
 

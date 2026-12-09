@@ -879,3 +879,104 @@ def gmail_imap_unsubscribe(args: dict[str, Any]) -> dict[str, Any]:
                 client.logout()
             except (imaplib.IMAP4.error, OSError):
                 pass
+
+
+def gmail_imap_unsubscribe_batch(args: dict[str, Any]) -> dict[str, Any]:
+    account = str(args.get("account") or "default").strip()
+    if not _ACCOUNT.fullmatch(account):
+        raise ValueError("account contains unsupported characters")
+    query = str(args.get("query") or "in:inbox category:promotions").strip()
+    if not query or len(query) > 500 or any(ord(char) < 32 for char in query):
+        raise ValueError("query must contain 1 to 500 printable characters")
+    raw_senders = args.get("senders", [])
+    if not isinstance(raw_senders, list) or len(raw_senders) > 50:
+        raise ValueError("senders must be a list of at most 50 addresses or domains")
+    senders: list[str] = []
+    for raw in raw_senders:
+        if not isinstance(raw, str) or not raw.strip() or len(raw) > 254:
+            raise ValueError("senders must contain non-empty addresses or domains")
+        sender = raw.strip().casefold()
+        if not re.fullmatch(r"(?:[a-z0-9][a-z0-9._%+-]{0,63}@)?[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", sender):
+            raise ValueError("senders may contain only email addresses or domain names")
+        senders.append(sender)
+    limit = args.get("limit", 20)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
+        raise ValueError("limit must be an integer from 1 to 20")
+    confirm = bool(args.get("confirm", False))
+    credentials = _credentials(account)
+    if credentials is None:
+        return {"available": False, "account": account,
+                "reason": "Configure this account with GMAIL_IMAP_ACCOUNTS_JSON or GMAIL_IMAP_USER and GMAIL_IMAP_APP_PASSWORD"}
+    client: imaplib.IMAP4_SSL | None = None
+    try:
+        client = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=25)
+        client.login(*credentials)
+        status, _ = client.select("INBOX", readonly=True)
+        if status != "OK":
+            return {"available": False, "account": account, "reason": "Gmail could not select INBOX"}
+        escaped = query.replace("\\", "\\\\").replace('"', '\\"')
+        status, data = client.uid("SEARCH", None, "X-GM-RAW", f'"{escaped}"')
+        if status != "OK" or not data or not isinstance(data[0], bytes):
+            return {"available": False, "account": account, "reason": "Gmail IMAP search failed"}
+        candidates: list[dict[str, Any]] = []
+        for uid_bytes in reversed(data[0].split()):
+            uid = uid_bytes.decode("ascii", errors="replace")
+            fetch_status, fetched = client.uid("FETCH", uid, "(RFC822.HEADER)")
+            if fetch_status != "OK" or not fetched:
+                continue
+            raw_header = next((item[1] for item in fetched
+                               if isinstance(item, tuple) and len(item) > 1 and isinstance(item[1], bytes)), None)
+            if raw_header is None:
+                continue
+            message = BytesParser(policy=policy.default).parsebytes(raw_header, headersonly=True)
+            parsed_senders = [addr.casefold() for _, addr in getaddresses(message.get_all("From", [])) if "@" in addr]
+            if senders and not any(any(sender == address or address.endswith("@" + sender)
+                                        for sender in senders) for address in parsed_senders):
+                continue
+            targets = re.findall(r"<([^<>]+)>", str(message.get("List-Unsubscribe") or ""))
+            target = next((item.strip() for item in targets
+                           if item.casefold().startswith("https://") or item.casefold().startswith("mailto:")), None)
+            if target is None:
+                continue
+            one_click = target.casefold().startswith("https://") and "list-unsubscribe=one-click" in str(message.get("List-Unsubscribe-Post") or "").casefold()
+            parsed = urlsplit(target) if target.casefold().startswith("https://") else None
+            candidates.append({"uid": uid, "from": str(message.get("From") or "")[:300],
+                               "subject": str(message.get("Subject") or "")[:300],
+                               "target": target, "one_click": one_click,
+                               "method": "https_post" if one_click else "https_get" if parsed else "mailto",
+                               "host": parsed.hostname if parsed else None})
+            if len(candidates) >= limit:
+                break
+        preview = [{key: item[key] for key in ("uid", "from", "subject", "method", "host")} for item in candidates]
+        if not confirm:
+            return {"available": True, "account": account, "query": query,
+                    "matched_count": len(candidates), "preview": preview,
+                    "changed": False, "message": "Preview only; set confirm=true to send these unsubscribe requests"}
+        results: list[dict[str, Any]] = []
+        for item in candidates:
+            try:
+                result = _perform_unsubscribe(item["target"], item["one_click"], credentials)
+                results.append({"uid": item["uid"], "success": bool(result.get("success")),
+                                "method": result.get("method", item["method"]),
+                                "host": result.get("host", item["host"]),
+                                "status": result.get("status")})
+            except (OSError, TimeoutError, http.client.HTTPException,
+                    smtplib.SMTPException, ssl.SSLError, ValueError):
+                results.append({"uid": item["uid"], "success": False,
+                                "method": item["method"], "host": item["host"],
+                                "reason": "Unsubscribe request failed; remote response details suppressed"})
+        return {"available": True, "account": account, "query": query,
+                "matched_count": len(candidates), "changed_count": sum(bool(item["success"]) for item in results),
+                "changed": any(bool(item["success"]) for item in results), "results": results}
+    except imaplib.IMAP4.error:
+        return {"available": False, "account": account,
+                "reason": "Gmail IMAP authentication or request failed; response details suppressed"}
+    except (OSError, TimeoutError, ValueError):
+        return {"available": False, "account": account,
+                "reason": "Gmail IMAP connection or response failed"}
+    finally:
+        if client is not None:
+            try:
+                client.logout()
+            except (imaplib.IMAP4.error, OSError):
+                pass

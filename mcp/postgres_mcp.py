@@ -84,6 +84,7 @@ _CORE_TOOLS = {
     "github_app_private_key",
     "set_db_info_hostname_password",
     "artifact_cli",
+    "odp_slides",
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
     "test_valkey_auth",
@@ -733,6 +734,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from artifact_cli_tools import artifact_cli
 
         return artifact_cli(args)
+    if spec.name == "odp_slides":
+        from odp_slides_tools import odp_slides
+
+        return odp_slides(args)
     if spec.name == "cleanup_e2e_azure_staging_servers":
         from azure_staging_tools import cleanup_e2e_azure_staging_servers
 

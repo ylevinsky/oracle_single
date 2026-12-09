@@ -61,6 +61,7 @@ _CORE_TOOLS = {
     "infrastructure_local_pg_tests",
     "infrastructure_staging_e2e_status",
     "infrastructure_staging_e2e_api_status",
+    "run_infrastructure_staging_e2e",
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
     "test_valkey_auth",
@@ -654,6 +655,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                   "fail_infrastructure_job":fail_infrastructure_job,
                   "resume_infrastructure_job":resume_infrastructure_job}
         return handlers[spec.name](args)
+    if spec.name == "run_infrastructure_staging_e2e":
+        from infrastructure_staging_e2e_tools import run_infrastructure_staging_e2e
+
+        return run_infrastructure_staging_e2e(args)
     if spec.name == "check_gcp_connection_headroom":
         from gcp_connection_tools import check_gcp_connection_headroom
 

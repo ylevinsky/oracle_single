@@ -193,6 +193,7 @@ _CORE_TOOLS = {
     "add_global_hook_and_rule",
     "analyze_parallel_remote",
     "analyze_parallel_remote_status",
+    "cursor_plugin_toggle",
     "sync_profile_skills",
     "audit_global_config",
     "audit_agent_guardrails",
@@ -716,6 +717,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
 
         return {"analyze_parallel_remote": analyze_parallel_remote,
                 "analyze_parallel_remote_status": analyze_parallel_remote_status}[spec.name](args)
+    if spec.name == "cursor_plugin_toggle":
+        from cursor_plugin_tools import cursor_plugin_toggle
+
+        return cursor_plugin_toggle(args)
     if spec.name == "sync_profile_skills":
         from skill_tools import sync_profile_skills
 

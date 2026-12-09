@@ -506,3 +506,86 @@ def gmail_imap_empty_spam(args: dict[str, Any]) -> dict[str, Any]:
                 client.logout()
             except (imaplib.IMAP4.error, OSError):
                 pass
+
+
+def gmail_imap_prune_sender(args: dict[str, Any]) -> dict[str, Any]:
+    account = str(args.get("account") or "default").strip()
+    if not _ACCOUNT.fullmatch(account):
+        raise ValueError("account contains unsupported characters")
+    raw_senders = args.get("senders")
+    if not isinstance(raw_senders, list) or not 1 <= len(raw_senders) <= 20:
+        raise ValueError("senders must contain 1 to 20 email addresses or domains")
+    senders: list[str] = []
+    for raw in raw_senders:
+        if not isinstance(raw, str) or not raw.strip() or len(raw) > 254:
+            raise ValueError("senders must contain non-empty email addresses or domains")
+        sender = raw.strip().casefold()
+        if not re.fullmatch(r"(?:[a-z0-9][a-z0-9._%+-]{0,63}@)?[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", sender):
+            raise ValueError("senders may contain only email addresses or domain names")
+        if sender not in senders:
+            senders.append(sender)
+    keep = args.get("keep", 0)
+    if isinstance(keep, bool) or not isinstance(keep, int) or not 0 <= keep <= 10000:
+        raise ValueError("keep must be an integer from 0 to 10000")
+    confirm = bool(args.get("confirm", False))
+    credentials = _credentials(account)
+    if credentials is None:
+        return {"available": False, "account": account,
+                "reason": "Configure this account with GMAIL_IMAP_ACCOUNTS_JSON or GMAIL_IMAP_USER and GMAIL_IMAP_APP_PASSWORD"}
+    client: imaplib.IMAP4_SSL | None = None
+    try:
+        client = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=25)
+        client.login(*credentials)
+        status, _ = client.select("INBOX", readonly=not confirm)
+        if status != "OK":
+            return {"available": False, "account": account, "reason": "Gmail could not select INBOX"}
+        candidates: set[bytes] = set()
+        counts: dict[str, int] = {}
+        for sender in senders:
+            query = f"from:{sender}"
+            escaped = query.replace("\\", "\\\\").replace('"', '\\"')
+            status, data = client.uid("SEARCH", None, "X-GM-RAW", f'"{escaped}"')
+            if status != "OK" or not data or not isinstance(data[0], bytes):
+                return {"available": False, "account": account,
+                        "reason": "Gmail IMAP sender search failed"}
+            uids = sorted(set(data[0].split()), key=lambda value: int(value), reverse=True)
+            counts[sender] = len(uids)
+            candidates.update(uids[keep:])
+        uids = sorted(candidates, key=lambda value: int(value))
+        if not confirm:
+            return {"available": True, "account": account, "mailbox": "INBOX",
+                    "senders": counts, "keep_per_sender": keep,
+                    "matched_count": len(uids),
+                    "preview_uids": [value.decode("ascii", errors="replace") for value in uids[:100]],
+                    "truncated": len(uids) > 100, "changed": False,
+                    "message": "Preview only; set confirm=true to move matches to Trash"}
+        if len(uids) > 500:
+            return {"available": False, "account": account, "mailbox": "INBOX",
+                    "senders": counts, "keep_per_sender": keep,
+                    "matched_count": len(uids), "changed": False,
+                    "reason": "More than 500 messages matched; narrow the sender list or increase keep"}
+        if not uids:
+            return {"available": True, "account": account, "mailbox": "INBOX",
+                    "senders": counts, "keep_per_sender": keep,
+                    "matched_count": 0, "changed": False}
+        uid_set = b",".join(uids).decode("ascii")
+        status, _ = client.uid("STORE", uid_set, "+X-GM-LABELS.SILENT", "(\\Trash)")
+        if status != "OK":
+            return {"available": False, "account": account, "matched_count": len(uids),
+                    "changed": False, "reason": "Gmail could not move messages to Trash"}
+        return {"available": True, "account": account, "mailbox": "INBOX",
+                "senders": counts, "keep_per_sender": keep,
+                "matched_count": len(uids), "changed_count": len(uids),
+                "changed": True, "action": "moved_to_trash"}
+    except imaplib.IMAP4.error:
+        return {"available": False, "account": account,
+                "reason": "Gmail IMAP authentication or request failed; response details suppressed"}
+    except (OSError, TimeoutError, ValueError):
+        return {"available": False, "account": account,
+                "reason": "Gmail IMAP connection or response failed"}
+    finally:
+        if client is not None:
+            try:
+                client.logout()
+            except (imaplib.IMAP4.error, OSError):
+                pass

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 
 _ENVIRONMENTS = {"staging", "production", "development"}
@@ -191,6 +192,88 @@ def enable_aws_shared_cache_redis(args: dict[str, Any]) -> dict[str, Any]:
     except OSError as exc:
         return {"available":False,"configured":False,"dry_run":False,"plan":plan,
                 "reason":f"Cache setup command could not start ({type(exc).__name__})"}
+    from database_registry_tools import _redact
+    output=_redact(result.stdout[:65536].decode("utf-8",errors="replace"))
+    return {"available":True,"configured":result.returncode==0,"dry_run":False,
+            "exit_code":result.returncode,"plan":plan,"output":output,
+            "output_truncated":len(result.stdout)>65536}
+
+
+def enable_aws_catalog_cache(args: dict[str, Any]) -> dict[str, Any]:
+    region=str(args.get("region") or "").strip()
+    environment=str(args.get("environment") or "production").strip().casefold()
+    aws_region=str(args.get("aws_region") or region).strip()
+    profile=str(args.get("aws_profile") or "").strip()
+    project=str(args.get("project_name") or "").strip()
+    replication_group=str(args.get("replication_group_id") or "").strip()
+    cache_url=str(args.get("catalog_cache_url") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",region):
+        raise ValueError("region must be a simple application region identifier")
+    if environment not in _ENVIRONMENTS:
+        raise ValueError("environment must be staging, production, or development")
+    if not re.fullmatch(r"[A-Za-z0-9-]{3,64}",aws_region):
+        raise ValueError("aws_region must be a simple AWS region identifier")
+    if profile and not re.fullmatch(r"[A-Za-z0-9+=,.@_-]{1,128}",profile):
+        raise ValueError("aws_profile contains unsupported characters")
+    if replication_group and not re.fullmatch(r"[A-Za-z0-9-]{1,40}",replication_group):
+        raise ValueError("replication_group_id contains unsupported characters")
+    if project and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",project):
+        raise ValueError("project_name contains unsupported characters")
+    if cache_url:
+        parsed=urlsplit(cache_url)
+        if (parsed.scheme not in {"redis","rediss"} or not parsed.hostname or parsed.username or parsed.password
+                or parsed.query or parsed.fragment or len(cache_url)>2048):
+            raise ValueError("catalog_cache_url must be a Redis URL without embedded credentials, query, or fragment")
+    if cache_url and replication_group:
+        raise ValueError("provide catalog_cache_url or replication_group_id, not both")
+    if not cache_url and not replication_group:
+        raise ValueError("catalog_cache_url or replication_group_id is required")
+    yaml_text=args.get("service_configuration_yaml")
+    if yaml_text is not None and (not isinstance(yaml_text,str) or len(yaml_text.encode("utf-8"))>1024*1024):
+        raise ValueError("service_configuration_yaml must be text no larger than 1 MiB")
+    service_path=str(args.get("service_configuration_path") or "").strip()
+    if service_path:
+        path=Path(service_path).expanduser()
+        if path.is_symlink() or getattr(path,"is_junction",lambda:False)() or (path.exists() and not path.is_file()):
+            raise ValueError("service_configuration_path must be a regular non-link file path")
+    push=bool(args.get("push_config_service",False))
+    dry_run=bool(args.get("dry_run",True)); confirm=bool(args.get("confirm",False))
+    plan={"region":region,"environment":environment,"aws_region":aws_region,
+          "aws_profile":profile or None,"project_name":project or None,
+          "replication_group_id":replication_group or None,
+          "catalog_cache_url_supplied":bool(cache_url),"service_configuration_path":service_path or None,
+          "service_configuration_yaml_supplied":bool(yaml_text),"push_config_service":push,
+          "auto_login":bool(args.get("auto_login",True))}
+    if dry_run or not confirm:
+        return {"available":True,"configured":False,"dry_run":True,"plan":plan,
+                "confirm_required":not confirm}
+    configured=os.environ.get("POSTGRES_COMMON_CATALOG_CACHE_COMMAND","").strip()
+    if not configured:
+        return {"available":False,"configured":False,"dry_run":False,"plan":plan,
+                "reason":"Set POSTGRES_COMMON_CATALOG_CACHE_COMMAND to the configured catalog cache setup command"}
+    try: command=json.loads(configured)
+    except json.JSONDecodeError: command=shlex.split(configured,posix=os.name!="nt")
+    if not isinstance(command,list) or not command or any(not isinstance(item,str) or not item for item in command):
+        raise ValueError("POSTGRES_COMMON_CATALOG_CACHE_COMMAND must be a command string or JSON string array")
+    payload={"region":region,"environment":environment,"aws_region":aws_region,
+             "aws_profile":profile or None,"project_name":project or None,
+             "replication_group_id":replication_group or None,"catalog_cache_url":cache_url or None,
+             "service_configuration_path":service_path or None,"service_configuration_yaml":yaml_text,
+             "push_config_service":push,"auto_login":bool(args.get("auto_login",True))}
+    try:
+        result=subprocess.run([*command,"--json-stdin"],input=json.dumps(payload).encode("utf-8"),
+                              stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=1800,
+                              shell=False,check=False)
+    except subprocess.TimeoutExpired as exc:
+        from database_registry_tools import _redact
+        raw=exc.stdout or b""
+        if isinstance(raw,str): raw=raw.encode("utf-8",errors="replace")
+        return {"available":True,"configured":False,"timed_out":True,"dry_run":False,
+                "plan":plan,"output":_redact(raw[:65536].decode("utf-8",errors="replace")),
+                "output_truncated":len(raw)>65536}
+    except OSError as exc:
+        return {"available":False,"configured":False,"dry_run":False,"plan":plan,
+                "reason":f"Catalog cache command could not start ({type(exc).__name__})"}
     from database_registry_tools import _redact
     output=_redact(result.stdout[:65536].decode("utf-8",errors="replace"))
     return {"available":True,"configured":result.returncode==0,"dry_run":False,

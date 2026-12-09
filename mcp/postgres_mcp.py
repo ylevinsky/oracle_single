@@ -66,6 +66,7 @@ _CORE_TOOLS = {
     "test_valkey_auth",
     "bonsai_slack_last",
     "enable_aws_shared_cache_redis",
+    "enable_aws_catalog_cache",
     "sync_tool_docs",
     "aws_knowledge_call",
     "aws_knowledge_get_regional_availability",
@@ -947,6 +948,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from shared_cache_tools import enable_aws_shared_cache_redis
 
         return enable_aws_shared_cache_redis(args)
+    if spec.name == "enable_aws_catalog_cache":
+        from shared_cache_tools import enable_aws_catalog_cache
+
+        return enable_aws_catalog_cache(args)
     if spec.name == "sync_tool_docs":
         from tool_docs_sync import sync_tool_docs
 

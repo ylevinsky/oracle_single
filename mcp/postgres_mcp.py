@@ -87,6 +87,7 @@ _CORE_TOOLS = {
     "odp_slides",
     "fix_env0_snapshot_destroy_failure",
     "ssm_run_shell_on_instance",
+    "whatsapp_desktop_post",
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
     "test_valkey_auth",
@@ -748,6 +749,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from ssm_shell_tools import ssm_run_shell_on_instance
 
         return ssm_run_shell_on_instance(args)
+    if spec.name == "whatsapp_desktop_post":
+        from whatsapp_desktop_tools import whatsapp_desktop_post
+
+        return whatsapp_desktop_post(args)
     if spec.name == "cleanup_e2e_azure_staging_servers":
         from azure_staging_tools import cleanup_e2e_azure_staging_servers
 

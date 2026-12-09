@@ -129,6 +129,7 @@ _CORE_TOOLS = {
     "slack_family_auth_check",
     "slack_family_post",
     "slack_family_read",
+    "slack_request_and_wait",
     "list_azure_support_tickets",
     "create_azure_support_ticket",
     "create_aws_support_case",
@@ -868,17 +869,18 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                  "post_pr_comment":post_pr_comment,
                  "enable_pr_squash_auto_merge":enable_pr_squash_auto_merge}[spec.name]
         return handler(args)
-    if spec.name in {"announce_pr_approval", "slack_bot_send_message", "report_not_approved_prs_to_slack", "slack_family_auth_check", "slack_family_post", "slack_family_read"}:
+    if spec.name in {"announce_pr_approval", "slack_bot_send_message", "report_not_approved_prs_to_slack", "slack_family_auth_check", "slack_family_post", "slack_family_read", "slack_request_and_wait"}:
         from slack_tools import (announce_pr_approval, report_not_approved_prs_to_slack,
                                  slack_bot_send_message, slack_family_auth_check,
-                                 slack_family_post, slack_family_read)
+                                 slack_family_post, slack_family_read, slack_request_and_wait)
 
         return {"announce_pr_approval": announce_pr_approval,
                 "slack_bot_send_message": slack_bot_send_message,
                 "report_not_approved_prs_to_slack": report_not_approved_prs_to_slack,
                 "slack_family_auth_check": slack_family_auth_check,
                 "slack_family_post": slack_family_post,
-                "slack_family_read": slack_family_read}[spec.name](args)
+                "slack_family_read": slack_family_read,
+                "slack_request_and_wait": slack_request_and_wait}[spec.name](args)
     if spec.name == "inspect_db_pull_request":
         from pr_db_inspection import inspect_db_pull_request
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -252,6 +253,104 @@ def slack_family_post(args: dict[str, Any]) -> dict[str, Any]:
         return {**result, "available": False, "reason": f"Slack rejected the message ({safe_error})"}
     return {**result, "sent": True, "channel": str(response.get("channel") or channel),
             "timestamp": response.get("ts")}
+
+
+def slack_request_and_wait(args: dict[str, Any]) -> dict[str, Any]:
+    """Post a Slack request, then poll channel history for a human reply."""
+    text = args.get("text")
+    if not isinstance(text, str) or not text.strip() or len(text) > 40000 or "\x00" in text:
+        raise ValueError("text must contain 1 to 40000 characters and no NUL bytes")
+    channel = str(args.get("channel") or os.environ.get("SLACK_DEFAULT_CHANNEL", "")).strip()
+    if not channel or not _CHANNEL.fullmatch(channel):
+        raise ValueError("channel must be a Slack channel ID/name or SLACK_DEFAULT_CHANNEL must be configured")
+    kind = str(args.get("kind") or "implement").casefold()
+    if kind not in {"implement", "approval"}:
+        raise ValueError("kind must be implement or approval")
+    timeout = args.get("timeout_seconds", 7200)
+    interval = args.get("poll_interval_seconds", 5)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 <= timeout <= 86400:
+        raise ValueError("timeout_seconds must be between 0 and 86400")
+    if isinstance(interval, bool) or not isinstance(interval, (int, float)) or not 1 <= interval <= 300:
+        raise ValueError("poll_interval_seconds must be between 1 and 300")
+    if args.get("dry_run", False):
+        return {"available": True, "sent": False, "dry_run": True,
+                "channel": channel, "kind": kind, "preview": text,
+                "message": "Dry run only; no Slack request was sent."}
+    token = os.environ.get("SLACK_BOT_TOKEN", "").strip()
+    if not token:
+        return {"available": False, "sent": False,
+                "reason": "Set SLACK_BOT_TOKEN to use Slack Web API"}
+
+    def api(method: str, payload: dict[str, Any]) -> dict[str, Any]:
+        request = Request(
+            _SLACK_API + method,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json",
+                     "Content-Type": "application/json; charset=utf-8"},
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=20) as response:
+                raw = response.read(256 * 1024 + 1)
+        except HTTPError as exc:
+            raise RuntimeError(f"Slack API request failed (HTTP {exc.code})") from None
+        except (URLError, TimeoutError, OSError) as exc:
+            raise RuntimeError(f"Slack API request failed ({type(exc).__name__})") from None
+        if len(raw) > 256 * 1024:
+            raise RuntimeError("Slack API response exceeded the 256 KB limit")
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeError, ValueError):
+            raise RuntimeError("Slack API returned invalid JSON") from None
+        if not isinstance(value, dict):
+            raise RuntimeError("Slack API returned an unexpected response")
+        return value
+
+    if kind == "approval":
+        request_text = f"Approval requested: {text}"
+    else:
+        request_text = text
+    try:
+        posted = api("chat.postMessage", {"channel": channel, "text": request_text})
+    except RuntimeError as exc:
+        return {"available": False, "sent": False, "channel": channel, "reason": str(exc)}
+    if posted.get("ok") is not True or not isinstance(posted.get("ts"), str):
+        err = posted.get("error")
+        safe_error = str(err)[:80] if isinstance(err, str) and re.fullmatch(r"[a-z_]{1,80}", err) else "unknown_error"
+        return {"available": False, "sent": False, "channel": channel,
+                "reason": f"Slack rejected the request ({safe_error})"}
+    sent_at = posted["ts"]
+    bot_user = str(posted.get("message", {}).get("user") or "") if isinstance(posted.get("message"), dict) else ""
+    deadline = time.monotonic() + float(timeout)
+    while time.monotonic() < deadline:
+        try:
+            history = api("conversations.history", {"channel": channel, "oldest": sent_at,
+                                                      "inclusive": False, "limit": 100})
+        except RuntimeError as exc:
+            return {"available": False, "sent": True, "channel": channel,
+                    "timestamp": sent_at, "reason": str(exc)}
+        if history.get("ok") is not True:
+            err = history.get("error")
+            safe_error = str(err)[:80] if isinstance(err, str) and re.fullmatch(r"[a-z_]{1,80}", err) else "unknown_error"
+            return {"available": False, "sent": True, "channel": channel,
+                    "timestamp": sent_at, "reason": f"Slack history request failed ({safe_error})"}
+        messages = history.get("messages")
+        if isinstance(messages, list):
+            replies = [item for item in messages if isinstance(item, dict)
+                       and isinstance(item.get("user"), str)
+                       and item.get("user") != bot_user and isinstance(item.get("text"), str)]
+            if replies:
+                answer = max(replies, key=lambda item: str(item.get("ts", "")))
+                return {"available": True, "sent": True, "answered": True,
+                        "channel": channel, "timestamp": sent_at,
+                        "reply_timestamp": answer.get("ts"), "reply_user": answer.get("user"),
+                        "reply": answer["text"][:10000]}
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(float(interval), remaining))
+    return {"available": True, "sent": True, "answered": False, "timed_out": True,
+            "channel": channel, "timestamp": sent_at,
+            "message": "The request was sent; no human reply arrived before the wait timed out."}
 
 
 def slack_family_read(args: dict[str, Any]) -> dict[str, Any]:

@@ -265,3 +265,76 @@ def gmail_imap_read(args: dict[str, Any]) -> dict[str, Any]:
                 client.logout()
             except (imaplib.IMAP4.error, OSError):
                 pass
+
+
+def gmail_imap_delete_marketing(args: dict[str, Any]) -> dict[str, Any]:
+    account = str(args.get("account") or "default").strip()
+    if not _ACCOUNT.fullmatch(account):
+        raise ValueError("account contains unsupported characters")
+    query = str(args.get("query") or "category:promotions").strip()
+    if not query or len(query) > 2048 or any(ch in query for ch in ("\x00", "\r", "\n")):
+        raise ValueError("query must contain 1 to 2048 characters and no control line breaks")
+    confirm = bool(args.get("confirm", False))
+    permanent = bool(args.get("permanent", False))
+    credentials = _credentials(account)
+    if credentials is None:
+        return {"available": False, "account": account,
+                "reason": "Configure this account with GMAIL_IMAP_ACCOUNTS_JSON or GMAIL_IMAP_USER and GMAIL_IMAP_APP_PASSWORD"}
+    client: imaplib.IMAP4_SSL | None = None
+    try:
+        client = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=25)
+        client.login(*credentials)
+        status, _ = client.select("INBOX", readonly=not confirm)
+        if status != "OK":
+            return {"available": False, "account": account, "reason": "Gmail could not select INBOX"}
+        escaped = query.replace("\\", "\\\\").replace('"', '\\"')
+        status, data = client.uid("SEARCH", None, "X-GM-RAW", f'"{escaped}"')
+        if status != "OK" or not data or not isinstance(data[0], bytes):
+            return {"available": False, "account": account, "reason": "Gmail IMAP search failed"}
+        uids = data[0].split()
+        if not confirm:
+            return {"available": True, "account": account, "mailbox": "INBOX", "query": query,
+                    "matched_count": len(uids), "preview_uids": [value.decode("ascii", errors="replace") for value in uids[:100]],
+                    "truncated": len(uids) > 100, "changed": False,
+                    "permanent": permanent,
+                    "message": "Preview only; set confirm=true to permanently delete matches" if permanent
+                    else "Preview only; set confirm=true to move matching messages to Trash"}
+        if len(uids) > 500:
+            return {"available": False, "account": account, "mailbox": "INBOX", "query": query,
+                    "matched_count": len(uids), "changed": False,
+                    "reason": "More than 500 messages matched; narrow the query before deleting"}
+        if not uids:
+            return {"available": True, "account": account, "mailbox": "INBOX", "query": query,
+                    "matched_count": 0, "changed": False}
+        uid_set = b",".join(uids).decode("ascii")
+        if permanent:
+            status, _ = client.uid("STORE", uid_set, "+FLAGS.SILENT", "(\\Deleted)")
+            if status != "OK":
+                return {"available": False, "account": account, "matched_count": len(uids),
+                        "changed": False, "reason": "Gmail could not mark messages for deletion"}
+            status, _ = client.expunge()
+            if status != "OK":
+                return {"available": False, "account": account, "matched_count": len(uids),
+                        "changed": False, "reason": "Gmail could not expunge permanently deleted messages"}
+            action = "permanently_deleted"
+        else:
+            status, _ = client.uid("STORE", uid_set, "+X-GM-LABELS.SILENT", "(\\Trash)")
+            if status != "OK":
+                return {"available": False, "account": account, "matched_count": len(uids),
+                        "changed": False, "reason": "Gmail could not move messages to Trash"}
+            action = "moved_to_trash"
+        return {"available": True, "account": account, "mailbox": "INBOX", "query": query,
+                "matched_count": len(uids), "changed_count": len(uids), "changed": True,
+                "action": action, "permanent": permanent}
+    except imaplib.IMAP4.error:
+        return {"available": False, "account": account,
+                "reason": "Gmail IMAP authentication or request failed; response details suppressed"}
+    except (OSError, TimeoutError, ValueError):
+        return {"available": False, "account": account,
+                "reason": "Gmail IMAP connection or response failed"}
+    finally:
+        if client is not None:
+            try:
+                client.logout()
+            except (imaplib.IMAP4.error, OSError):
+                pass

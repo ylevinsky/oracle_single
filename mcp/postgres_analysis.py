@@ -1460,11 +1460,48 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
         with connect() as connection:
             _readonly(connection)
             with connection.cursor() as cursor:
-                cursor.execute("SELECT max(current_setting('max_connections')::integer) AS max_connections, count(*) AS connections, count(*) FILTER (WHERE state='active') AS active, count(*) FILTER (WHERE state='idle in transaction') AS idle_in_transaction FROM pg_stat_activity")
+                cursor.execute(
+                    "SELECT current_setting('max_connections')::integer AS max_connections,"
+                    "count(*) AS connections,count(*) FILTER (WHERE state='active') AS active,"
+                    "count(*) FILTER (WHERE state='idle') AS idle,"
+                    "count(*) FILTER (WHERE state='idle in transaction') AS idle_in_transaction,"
+                    "count(*) FILTER (WHERE wait_event_type='Lock') AS waiting_on_lock "
+                    "FROM pg_stat_activity"
+                )
                 current = _rows(cursor, 1)[0]
                 cursor.execute("SELECT name,setting,unit,source FROM pg_settings WHERE name IN ('max_connections','superuser_reserved_connections','idle_in_transaction_session_timeout','statement_timeout') ORDER BY name")
                 settings, _ = _rows(cursor, 10)
+                cursor.execute(
+                    "SELECT usename AS database_role,coalesce(nullif(application_name,''),'(unnamed)') AS application_name,"
+                    "count(*) AS connections,count(*) FILTER (WHERE state='active') AS active,"
+                    "count(*) FILTER (WHERE state='idle') AS idle,"
+                    "count(*) FILTER (WHERE state='idle in transaction') AS idle_in_transaction "
+                    "FROM pg_stat_activity WHERE pid<>pg_backend_pid() "
+                    "GROUP BY usename,coalesce(nullif(application_name,''),'(unnamed)') "
+                    "ORDER BY connections DESC,database_role,application_name LIMIT 100"
+                )
+                by_application, _ = _rows(cursor, 100)
         current["utilization_percent"] = round(100*current["connections"]/max(1,current["max_connections"]),2)
-        return {"current": current, "settings": settings, "recommendations": ["Use an application-side pool or PgBouncer when connection count approaches the configured limit.", "Set an idle-in-transaction timeout only after checking application transaction behavior."], "changes_applied": False}
+        current["idle_percent"] = round(100*current["idle"]/max(1,current["connections"]),2)
+        current["active_percent"] = round(100*current["active"]/max(1,current["connections"]),2)
+        high_pressure = current["utilization_percent"] >= 80
+        oversized_idle_pool = current["connections"] >= 20 and current["idle_percent"] >= 50
+        recommendations = []
+        if high_pressure:
+            recommendations.append("Connection capacity is under high pressure; identify the largest application pools and consolidate through an application pooler such as PgBouncer before increasing max_connections.")
+        elif oversized_idle_pool:
+            recommendations.append("Many sessions are idle; reduce per-process pool maxima or consolidate application pools, then consider PgBouncer if clients still require many connections.")
+        else:
+            recommendations.append("Current connection counts do not show clear pool saturation; size application pools from measured concurrent demand and recheck during peak load.")
+        if current["idle_in_transaction"]:
+            recommendations.append("Idle-in-transaction sessions are present; inspect transaction cleanup in the named applications and set an idle-in-transaction timeout only after reviewing application behavior.")
+        if current["waiting_on_lock"]:
+            recommendations.append("Sessions are waiting on locks; resolve transaction and lock contention before adding connections.")
+        if current["active_percent"] >= 70:
+            recommendations.append("Most sessions are active; tune query workload and database capacity before shrinking pools or adding more sessions.")
+        return {"current": current, "settings": settings, "by_application": by_application,
+                "pooler_recommended": high_pressure or oversized_idle_pool,
+                "recommendations": recommendations, "changes_applied": False,
+                "note": "Counts are an instantaneous snapshot across the instance; compare during peak workload before setting pool limits."}
 
     raise NotImplementedError(f"{name} is not implemented")

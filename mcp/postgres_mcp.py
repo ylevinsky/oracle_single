@@ -136,6 +136,7 @@ _CORE_TOOLS = {
     "open_slack_cli_login_terminal",
     "list_merged_undeployed_prs",
     "list_approved_unmerged_or_unapplied_prs",
+    "open_gcloud_login_terminal",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -844,6 +845,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from slack_cli_terminal_tools import open_slack_cli_login_terminal
 
         return open_slack_cli_login_terminal(args)
+    if spec.name == "open_gcloud_login_terminal":
+        from gcloud_terminal_tools import open_gcloud_login_terminal
+
+        return open_gcloud_login_terminal(args)
     if spec.name == "capture_azure_flexible_primary_flags":
         from azure_tools import capture_azure_flexible_primary_flags
 

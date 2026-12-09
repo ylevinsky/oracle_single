@@ -54,6 +54,50 @@ def _launchctl_state(launchctl: str, uid: int, label: str) -> dict[str, Any]:
     return fields
 
 
+def restart_launchd_service(args: dict[str, Any]) -> dict[str, Any]:
+    label = str(args.get("label") or "").strip()
+    if not _SAFE_LABEL_RE.fullmatch(label):
+        raise ValueError("label must be a registered LaunchAgent label")
+    start_only = bool(args.get("start_only", False))
+    stop = bool(args.get("stop", False))
+    if start_only and stop:
+        raise ValueError("start_only and stop cannot both be true")
+    dry_run = bool(args.get("dry_run", True))
+    confirm = bool(args.get("confirm", False))
+    if sys.platform != "darwin":
+        return {"available": False, "label": label,
+                "reason": "LaunchAgent control is supported on macOS only"}
+    launchctl = shutil.which("launchctl")
+    if not launchctl:
+        return {"available": False, "label": label, "reason": "launchctl was not found"}
+    target = f"gui/{os.getuid()}/{label}"
+    if stop:
+        command = [launchctl, "kill", "SIGTERM", target]
+        action = "stop"
+    elif start_only:
+        command = [launchctl, "kickstart", target]
+        action = "start"
+    else:
+        command = [launchctl, "kickstart", "-k", target]
+        action = "restart"
+    if dry_run:
+        return {"available": True, "label": label, "action": action, "target": target,
+                "dry_run": True, "changed": False,
+                "command": ["launchctl", *command[1:]]}
+    if not confirm:
+        return {"available": True, "label": label, "action": action, "target": target,
+                "dry_run": False, "changed": False, "confirmation_required": True}
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=30, shell=False, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"available": False, "label": label, "action": action, "target": target,
+                "changed": False, "reason": f"launchctl operation failed ({type(exc).__name__})"}
+    return {"available": result.returncode == 0, "label": label, "action": action,
+            "target": target, "dry_run": False, "changed": result.returncode == 0,
+            "reason": None if result.returncode == 0 else "launchctl operation failed; output suppressed"}
+
+
 def inspect_local_postgres_watchdog(args: dict[str, Any]) -> dict[str, Any]:
     """Read PostgreSQL watchdog LaunchAgents and their launchd state on macOS."""
     if not hasattr(os, "uname") or os.uname().sysname != "Darwin":

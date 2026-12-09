@@ -137,6 +137,7 @@ _CORE_TOOLS = {
     "list_merged_undeployed_prs",
     "list_approved_unmerged_or_unapplied_prs",
     "open_gcloud_login_terminal",
+    "restart_launchd_service",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -614,6 +615,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from macos_watchdog_tools import install_local_postgres_watchdog
 
         return install_local_postgres_watchdog(args)
+    if spec.name == "restart_launchd_service":
+        from macos_watchdog_tools import restart_launchd_service
+
+        return restart_launchd_service(args)
     if spec.name in {"inspect_airflow_internet_gates", "inspect_airflow_postgres_gates"}:
         from airflow_gate_tools import inspect_airflow_internet_gates, inspect_airflow_postgres_gates
 

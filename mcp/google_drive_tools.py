@@ -149,3 +149,61 @@ def google_drive_download(args: dict[str, Any]) -> dict[str, Any]:
     return {"available": True, "file_id": file_id, "path": str(target),
             "size_bytes": len(raw), "mime_type": "application/pdf" if mime.startswith(_NATIVE) else mime,
             "web_view_link": metadata.get("webViewLink")}
+
+
+def google_drive_comments_list(args: dict[str, Any]) -> dict[str, Any]:
+    file_id = args.get("file_id")
+    if not isinstance(file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", file_id):
+        raise ValueError("file_id must be a Google Drive file ID")
+    page_size = args.get("page_size", 100)
+    if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 100:
+        raise ValueError("page_size must be an integer from 1 through 100")
+    page_token = args.get("page_token")
+    if page_token is not None and (not isinstance(page_token, str) or len(page_token) > 2048):
+        raise ValueError("page_token must be a string no longer than 2048 characters")
+    start_modified = args.get("start_modified_time")
+    if start_modified is not None:
+        if not isinstance(start_modified, str) or len(start_modified) > 64:
+            raise ValueError("start_modified_time must be an RFC 3339 timestamp")
+        from datetime import datetime
+        try:
+            datetime.fromisoformat(start_modified.replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError("start_modified_time must be an RFC 3339 timestamp") from None
+    token = _token()
+    if not token:
+        return {"available": False, "file_id": file_id,
+                "reason": "Set GOOGLE_OAUTH_ACCESS_TOKEN to read Google Drive comments"}
+    params: dict[str, Any] = {
+        "pageSize": page_size,
+        "includeDeleted": bool(args.get("include_deleted", False)),
+        "fields": "comments(id,content,author(displayName,emailAddress,photoLink),createdTime,modifiedTime,deleted,resolved,quotedFileContent),nextPageToken",
+    }
+    if page_token:
+        params["pageToken"] = page_token
+    if start_modified:
+        params["startModifiedTime"] = start_modified
+    result, error, status = _json(token, "/files/" + quote(file_id, safe="") + "/comments", params)
+    if error:
+        return {"available": False, "file_id": file_id,
+                "status_code": status, "reason": error}
+    comments = result.get("comments")
+    if not isinstance(comments, list):
+        comments = []
+    normalized = []
+    for item in comments[:page_size]:
+        if not isinstance(item, dict):
+            continue
+        author = item.get("author") if isinstance(item.get("author"), dict) else {}
+        normalized.append({"id": item.get("id"), "content": str(item.get("content") or "")[:5000],
+                           "author": {key: author.get(key) for key in ("displayName", "emailAddress")
+                                      if isinstance(author.get(key), str)},
+                           "created_time": item.get("createdTime"),
+                           "modified_time": item.get("modifiedTime"),
+                           "deleted": bool(item.get("deleted", False)),
+                           "resolved": bool(item.get("resolved", False)),
+                           "quoted_file_content": str((item.get("quotedFileContent") or {}).get("value") or "")[:2000]
+                           if isinstance(item.get("quotedFileContent"), dict) else ""})
+    return {"available": True, "file_id": file_id, "comments": normalized,
+            "next_page_token": result.get("nextPageToken"),
+            "returned": len(normalized)}

@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred ninety-nine contracts dispatch
+arguments against the source JSON Schemas. Four hundred contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -338,3 +338,5 @@ Google Slides can be read by presentation ID, returning revision metadata and bo
 Google Slides can be created and updated through bounded batch requests, with optional revision guards; the two-column filler creates title, summary, and detail text boxes on specified slides.
 
 Google Drive files can be found by path and downloaded to a chosen directory; downloads are bounded, native files export as PDF, and existing local files are never overwritten.
+
+Google Drive file comments can be read page by page with modified-time and deleted-comment filters.

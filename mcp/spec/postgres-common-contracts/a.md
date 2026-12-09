@@ -308,6 +308,16 @@
   "properties": {
     "health_type": {
       "type": "string",
+      "enum": [
+        "all",
+        "indexes",
+        "connections",
+        "vacuum",
+        "sequences",
+        "replication",
+        "buffers",
+        "limits"
+      ],
       "default": "all"
     }
   }

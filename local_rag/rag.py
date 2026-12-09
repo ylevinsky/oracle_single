@@ -20,6 +20,7 @@ OLLAMA_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
 DATABASE_URL = os.environ.get("RAG_DATABASE_URL")
 CHUNK_SIZE = 1_200
 CHUNK_OVERLAP = 200
+EMBED_BATCH_SIZE = 8
 TEXT_EXTENSIONS = {".md", ".txt", ".csv", ".json", ".py", ".sql", ".yaml", ".yml"}
 EXCLUDED_DIRECTORIES = {".venv", "venv", ".git", "__pycache__", "node_modules", ".pytest_cache"}
 
@@ -31,30 +32,34 @@ def database_url() -> str:
 
 
 def embed(texts: list[str]) -> list[list[float]]:
-    """Embed input with Ollama, loading the model on demand and keeping it warm."""
-    payload = json.dumps(
-        {"model": MODEL, "input": texts, "keep_alive": "10m"}
-    ).encode("utf-8")
-    request = urllib.request.Request(
-        f"{OLLAMA_URL}/api/embed",
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            result = json.load(response)
-    except urllib.error.URLError as exc:
-        raise RuntimeError(
-            "Ollama is unavailable. Start it, then run: ollama pull mxbai-embed-large"
-        ) from exc
-    vectors = result.get("embeddings")
-    if not isinstance(vectors, list) or len(vectors) != len(texts):
-        raise RuntimeError(f"Unexpected Ollama embedding response: {result!r}")
-    if any(len(vector) != 1024 for vector in vectors):
-        raise RuntimeError(
-            f"{MODEL} returned unexpected dimensions; this RAG schema requires 1024."
+    """Embed bounded batches with Ollama, loading the model on demand."""
+    vectors: list[list[float]] = []
+    for start in range(0, len(texts), EMBED_BATCH_SIZE):
+        batch = texts[start : start + EMBED_BATCH_SIZE]
+        payload = json.dumps(
+            {"model": MODEL, "input": batch, "keep_alive": "10m"}
+        ).encode("utf-8")
+        request = urllib.request.Request(
+            f"{OLLAMA_URL}/api/embed",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
         )
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                result = json.load(response)
+        except urllib.error.URLError as exc:
+            raise RuntimeError(
+                "Ollama is unavailable. Start it, then run: ollama pull mxbai-embed-large"
+            ) from exc
+        batch_vectors = result.get("embeddings")
+        if not isinstance(batch_vectors, list) or len(batch_vectors) != len(batch):
+            raise RuntimeError(f"Unexpected Ollama embedding response: {result!r}")
+        if any(len(vector) != 1024 for vector in batch_vectors):
+            raise RuntimeError(
+                f"{MODEL} returned unexpected dimensions; this RAG schema requires 1024."
+            )
+        vectors.extend(batch_vectors)
     return vectors
 
 

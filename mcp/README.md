@@ -282,13 +282,10 @@ and replay positions, replay pause state, and pending replay bytes.
 Local checkout removal previews the selected Git worktree, reports whether it is dirty,
 and requires both non-dry-run mode and confirmation before deleting it. Linked worktrees
 are removed through Git to clear their worktree registration.
-Some handlers return capability
-limits where optional extensions or historical samples are unavailable.
+All 472 documented contracts are routed to local handlers. Some handlers return
+capability limits where optional extensions or historical samples are unavailable.
 `check_instance_consistency` compares peer records from explicitly configured
 instance files and reports field differences without labeling them invalid.
-The remaining contracts return an explicit
-`NotImplementedError`; the interface catalogue does not contain the underlying
-AWS, GitHub, cloud, deployment, or host-side implementations.
 
 Coralogix metric checks use `CORALOGIX_<ACCOUNT>_METRICS_URL` and
 `CORALOGIX_<ACCOUNT>_API_KEY` (for example, the `PROD` account); the key is sent

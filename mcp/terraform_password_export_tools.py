@@ -43,22 +43,13 @@ def _command(variable: str, payload: dict[str, Any], *, dry_run: bool, auto_logi
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 timeout=900, shell=False, check=False)
     except subprocess.TimeoutExpired as exc:
-        from database_registry_tools import _redact
-        output = exc.stdout or b""
-        if isinstance(output, str):
-            output = output.encode("utf-8", errors="replace")
         return {"available": True, "completed": False, "dry_run": dry_run, "timed_out": True,
-                "output": _redact(output[:65536].decode("utf-8", errors="replace")),
-                "output_truncated": len(output) > 65536}
+                "output_suppressed": True, "secret_returned": False}
     except OSError as exc:
         return {"available": False, "completed": False, "dry_run": dry_run,
                 "reason": f"Terraform secret-export workflow could not start ({type(exc).__name__})"}
-    from database_registry_tools import _redact
     return {"available": True, "completed": result.returncode == 0, "dry_run": dry_run,
-            "exit_code": result.returncode,
-            "output": _redact(result.stdout[:65536].decode("utf-8", errors="replace")),
-            "output_truncated": len(result.stdout) > 65536,
-            "secret_returned": False}
+            "exit_code": result.returncode, "output_suppressed": True, "secret_returned": False}
 
 
 def validate_terraform_password_export(args: dict[str, Any]) -> dict[str, Any]:

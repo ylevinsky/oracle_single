@@ -59,6 +59,8 @@ _CORE_TOOLS = {
     "infrastructure_local_worker_stop",
     "infrastructure_local_worker_submit",
     "infrastructure_local_pg_tests",
+    "infrastructure_staging_e2e_status",
+    "infrastructure_staging_e2e_api_status",
     "sync_tool_docs",
     "aws_knowledge_call",
     "aws_knowledge_get_regional_availability",
@@ -897,6 +899,12 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from infrastructure_local_test_tools import infrastructure_local_pg_tests
 
         return infrastructure_local_pg_tests(args)
+    if spec.name in {"infrastructure_staging_e2e_status", "infrastructure_staging_e2e_api_status"}:
+        from staging_e2e_status_tools import infrastructure_staging_e2e_api_status, infrastructure_staging_e2e_status
+
+        handlers = {"infrastructure_staging_e2e_status": infrastructure_staging_e2e_status,
+                    "infrastructure_staging_e2e_api_status": infrastructure_staging_e2e_api_status}
+        return handlers[spec.name](args)
     if spec.name == "sync_tool_docs":
         from tool_docs_sync import sync_tool_docs
 

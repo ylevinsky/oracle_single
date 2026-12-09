@@ -186,6 +186,7 @@ _CORE_TOOLS = {
     "remove_db_entry",
     "remove_skill_links",
     "sync_global_skill",
+    "sync_global_config",
     "sync_profile_skills",
     "audit_global_config",
     "audit_agent_guardrails",
@@ -684,6 +685,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from skill_tools import sync_global_skill
 
         return sync_global_skill(args)
+    if spec.name == "sync_global_config":
+        from global_config_sync import sync_global_config
+
+        return sync_global_config(args)
     if spec.name == "sync_profile_skills":
         from skill_tools import sync_profile_skills
 

@@ -801,7 +801,7 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
 
     if name == "analyze_db_health":
         mode = str(args.get("health_type", "all")).lower()
-        allowed = {"all", "indexes", "connections", "vacuum", "replication", "limits"}
+        allowed = {"all", "indexes", "connections", "vacuum", "sequences", "replication", "buffers", "limits"}
         if mode not in allowed:
             raise ValueError(f"health_type must be one of {', '.join(sorted(allowed))}")
         sections: dict[str, Any] = {}
@@ -817,9 +817,32 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
                 if mode in {"all", "vacuum"}:
                     cursor.execute("SELECT schemaname, relname AS table, n_dead_tup, n_live_tup, last_autovacuum FROM pg_stat_user_tables WHERE n_dead_tup > 1000 ORDER BY n_dead_tup DESC LIMIT 100")
                     sections["vacuum_candidates"], _ = _rows(cursor, 100)
+                if mode in {"all", "sequences"}:
+                    cursor.execute(
+                        "SELECT schemaname AS schema,sequencename AS sequence,data_type,last_value,min_value,max_value,"
+                        "increment_by,cycle,CASE WHEN last_value IS NULL OR max_value=min_value THEN NULL "
+                        "WHEN increment_by>0 THEN round(100.0*(last_value::numeric-min_value::numeric)/(max_value::numeric-min_value::numeric),2) "
+                        "ELSE round(100.0*(max_value::numeric-last_value::numeric)/(max_value::numeric-min_value::numeric),2) END AS range_used_percent "
+                        "FROM pg_sequences WHERE NOT cycle AND max_value<>min_value "
+                        "AND CASE WHEN last_value IS NULL THEN false "
+                        "WHEN increment_by>0 THEN 100.0*(last_value::numeric-min_value::numeric)/(max_value::numeric-min_value::numeric)>=80 "
+                        "ELSE 100.0*(max_value::numeric-last_value::numeric)/(max_value::numeric-min_value::numeric)>=80 END "
+                        "ORDER BY range_used_percent DESC,schemaname,sequencename LIMIT 100"
+                    )
+                    sections["sequences_near_exhaustion"], _ = _rows(cursor, 100)
                 if mode in {"all", "replication"}:
                     cursor.execute("SELECT application_name, state, sync_state, write_lag, flush_lag, replay_lag FROM pg_stat_replication ORDER BY application_name")
                     sections["replication"], _ = _rows(cursor, 100)
+                if mode in {"all", "buffers"}:
+                    cursor.execute(
+                        "SELECT d.datname AS database,d.blks_hit,d.blks_read,"
+                        "round(100.0*d.blks_hit/nullif(d.blks_hit+d.blks_read,0),2) AS cache_hit_percent,"
+                        "d.temp_files,d.temp_bytes,pg_size_bytes(s.setting||CASE WHEN s.unit IS NULL THEN '' ELSE ' '||s.unit END) AS shared_buffers_bytes "
+                        "FROM pg_stat_database d CROSS JOIN pg_settings s "
+                        "WHERE d.datname=current_database() AND s.name='shared_buffers'"
+                    )
+                    row, _ = _rows(cursor, 1)
+                    sections["buffer_health"] = row[0] if row else {}
                 if mode in {"all", "limits"}:
                     cursor.execute("SELECT current_setting('max_connections')::integer AS max_connections, count(*) AS current_connections, round(100.0*count(*)/nullif(current_setting('max_connections')::integer,0),1) AS percent_used FROM pg_stat_activity")
                     row, _ = _rows(cursor, 1)

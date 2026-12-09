@@ -352,6 +352,69 @@ def list_open_authored_prs(args: dict[str, Any]) -> dict[str, Any]:
             "errors": failures, "truncated": len(results) >= limit or len(selected) > 100}
 
 
+def list_approved_unmerged_or_unapplied_prs(args: dict[str, Any]) -> dict[str, Any]:
+    """Find approved pull requests that remain open or lack deployment evidence."""
+    from datetime import date, timedelta
+
+    try:
+        days = int(args.get("days", 14))
+        limit = int(args.get("limit", 50))
+    except (TypeError, ValueError):
+        raise ValueError("days and limit must be integers") from None
+    if isinstance(args.get("days", 14), bool) or not 1 <= days <= 3650:
+        raise ValueError("days must be between 1 and 3650")
+    if isinstance(args.get("limit", 50), bool) or not 1 <= limit <= 500:
+        raise ValueError("limit must be between 1 and 500")
+    repos = args.get("repos") or []
+    if not isinstance(repos, list) or len(repos) > 100:
+        raise ValueError("repos must be a list containing at most 100 repositories")
+    selected = sorted({_repo(str(value).strip()) for value in repos}) if repos else []
+    if not selected:
+        code, output = _gh(["repo", "list", "--json", "nameWithOwner", "--limit", "100"])
+        if code:
+            return {"available": False, "exit_code": code, "reason": output}
+        try:
+            listed = json.loads(output)
+            selected = [str(row["nameWithOwner"]) for row in listed if row.get("nameWithOwner")]
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return {"available": False, "reason": "GitHub CLI returned invalid repository JSON"}
+
+    cutoff = (date.today() - timedelta(days=days)).isoformat()
+    fields = "number,title,url,author,baseRefName,headRefName,reviewDecision,isDraft,state,mergedAt,updatedAt"
+    pending = []
+    failures = []
+    truncated = len(selected) > 100
+    for repo in selected[:100]:
+        code, output = _gh(["pr", "list", "--repo", repo, "--state", "all", "--search",
+                            f"review:approved updated:>={cutoff}", "--limit", str(min(limit, 100)),
+                            "--json", fields])
+        if code:
+            failures.append({"repo": repo, "exit_code": code, "reason": output})
+            continue
+        try:
+            rows = json.loads(output)
+            if not isinstance(rows, list):
+                raise ValueError
+        except (ValueError, TypeError):
+            failures.append({"repo": repo, "reason": "GitHub CLI returned invalid pull request JSON"})
+            continue
+        for row in rows:
+            if str(row.get("reviewDecision") or "").upper() != "APPROVED":
+                continue
+            merged = bool(row.get("mergedAt")) or str(row.get("state") or "").upper() == "MERGED"
+            row["repo"] = repo
+            row["deployment_status"] = "unverified" if merged else "not_merged"
+            pending.append(row)
+            if len(pending) >= limit:
+                truncated = True
+                break
+        if len(pending) >= limit:
+            break
+    return {"available": not failures or bool(pending), "since": cutoff,
+            "repositories_checked": len(selected[:100]), "count": len(pending),
+            "pull_requests": pending, "errors": failures, "truncated": truncated}
+
+
 def list_merged_undeployed_prs(args: dict[str, Any]) -> dict[str, Any]:
     """List recent merged PRs whose merge commits are absent from a deployed ref."""
     from datetime import date, timedelta

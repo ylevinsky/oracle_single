@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -71,3 +72,82 @@ def llm_gateway_models(args: dict[str, Any]) -> dict[str, Any]:
             "models": models[:1000], "truncated": len(models) > 1000,
             "checked": checked,
             "pricing_included": False}
+
+
+def llm_gateway_probe_model(args: dict[str, Any]) -> dict[str, Any]:
+    models = args.get("models")
+    if not isinstance(models, list) or not models or len(models) > 10 or any(
+        not isinstance(model, str) or not model.strip() or len(model) > 256 for model in models
+    ):
+        raise ValueError("models must contain between 1 and 10 model identifiers")
+    endpoint_kind = str(args.get("endpoint") or "anthropic").casefold()
+    if endpoint_kind not in {"anthropic", "openai", "both"}:
+        raise ValueError("endpoint must be anthropic, openai, or both")
+    max_tokens = args.get("max_tokens", 5)
+    if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or not 1 <= max_tokens <= 256:
+        raise ValueError("max_tokens must be between 1 and 256")
+    prompt = args.get("prompt", "Reply with the single word: OK")
+    if not isinstance(prompt, str) or not prompt or len(prompt) > 2000:
+        raise ValueError("prompt must contain 1 to 2000 characters")
+
+    base_url = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").strip().rstrip("/")
+    openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    anthropic_base = os.environ.get("ANTHROPIC_BASE_URL", base_url).strip().rstrip("/")
+    anthropic_key = os.environ.get("ANTHROPIC_API_KEY", openai_key).strip()
+    results: list[dict[str, Any]] = []
+    for model in models:
+        for protocol in (["anthropic", "openai"] if endpoint_kind == "both" else [endpoint_kind]):
+            if protocol == "anthropic":
+                url = anthropic_base + "/messages"
+                body = {"model": model, "max_tokens": max_tokens,
+                        "messages": [{"role": "user", "content": prompt}]}
+                headers = {"x-api-key": anthropic_key,
+                           "anthropic-version": "2023-06-01"}
+            else:
+                url = base_url + "/chat/completions"
+                body = {"model": model, "max_tokens": max_tokens,
+                        "messages": [{"role": "user", "content": prompt}]}
+                headers = {"Authorization": f"Bearer {openai_key}"} if openai_key else {}
+            headers["Content-Type"] = "application/json"
+            request = Request(url, data=json.dumps(body).encode("utf-8"),
+                              headers=headers, method="POST")
+            started = time.monotonic()
+            try:
+                with urlopen(request, timeout=45) as response:
+                    raw = response.read(256 * 1024 + 1)
+                    status = response.status
+                if len(raw) > 256 * 1024:
+                    results.append({"model": model, "endpoint": protocol, "ok": False,
+                                    "reason": "Gateway response exceeded 256 KiB"})
+                    continue
+                data = json.loads(raw.decode("utf-8"))
+                results.append({"model": model, "endpoint": protocol, "ok": 200 <= status < 300,
+                                "status_code": status,
+                                "elapsed_ms": round((time.monotonic() - started) * 1000),
+                                "response_preview": _response_preview(data, protocol)})
+            except HTTPError as exc:
+                results.append({"model": model, "endpoint": protocol, "ok": False,
+                                "status_code": exc.code,
+                                "reason": "Gateway rejected the model probe"})
+            except (URLError, TimeoutError, OSError, UnicodeError, json.JSONDecodeError) as exc:
+                results.append({"model": model, "endpoint": protocol, "ok": False,
+                                "elapsed_ms": round((time.monotonic() - started) * 1000),
+                                "reason": f"Model probe failed ({type(exc).__name__})"})
+    return {"available": True, "results": results}
+
+
+def _response_preview(data: Any, protocol: str) -> str | None:
+    if not isinstance(data, dict):
+        return None
+    if protocol == "anthropic":
+        blocks = data.get("content")
+        if isinstance(blocks, list):
+            text = " ".join(block.get("text", "") for block in blocks
+                            if isinstance(block, dict) and isinstance(block.get("text"), str))
+            return text[:500] or None
+    choices = data.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        message = choices[0].get("message")
+        if isinstance(message, dict) and isinstance(message.get("content"), str):
+            return message["content"][:500]
+    return None

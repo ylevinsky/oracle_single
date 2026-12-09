@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred eighty-six contracts dispatch
+arguments against the source JSON Schemas. Three hundred eighty-seven contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -318,3 +318,5 @@ credential patterns before storing error text.
 Slack CLI authentication supports workspace listing, opening an interactive login terminal, and confirmation-gated ticket completion with credential output suppressed.
 
 The configured OpenAI-compatible gateway model catalog can be listed and filtered by model ID or owner; gateway credentials remain environment-only and pricing is explicitly omitted.
+
+A bounded gateway probe can send a short prompt to selected OpenAI-compatible, Anthropic-compatible, or both endpoints, with at most ten models per request.

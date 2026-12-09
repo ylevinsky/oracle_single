@@ -317,6 +317,7 @@ _POSTGRES_TOOLS = {
     "designated_db_readonly_query",
     "diff_designated_db_catalog",
     "copy_designated_db_roles",
+    "copy_designated_db_indexes",
     "execute_sql",
     "explain_query",
     "execute_explain",

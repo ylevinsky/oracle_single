@@ -9,9 +9,57 @@ from pathlib import Path
 from typing import Any
 
 import psycopg2
+from psycopg2 import sql
 
 
 _REQUIRED = ("engine", "host", "port", "database", "username", "password")
+
+
+def _selected_pair(args: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str, str] | None:
+    resource = str(args.get("resource") or "").strip()
+    registry = _registry()
+    source_name = os.environ.get("POSTGRES_COMMON_CONNECTION", "local_rag").strip()
+    source = registry.get(source_name)
+    matches = [(name, record) for name, record in registry.items()
+               if name.casefold() == resource.casefold()
+               or str(record.get("host") or "").casefold() == resource.casefold()]
+    if not isinstance(source, dict) or len(matches) != 1:
+        return None
+    target_name, target = matches[0]
+    return (_validate_record(source_name, source), _validate_record(target_name, target),
+            source_name, target_name)
+
+
+def _index_rows(record: dict[str, Any]) -> dict[tuple[str, str], str]:
+    connection = psycopg2.connect(
+        host=record["host"], port=int(record["port"]), dbname=record["database"],
+        user=record["username"], password=record["password"],
+        sslmode=record.get("sslmode", "prefer"), connect_timeout=10,
+        options="-c default_transaction_read_only=on -c statement_timeout=15000",
+    )
+    try:
+        with connection, connection.cursor() as cursor:
+            cursor.execute("SET TRANSACTION READ ONLY")
+            cursor.execute("SELECT schemaname,indexname,indexdef FROM pg_indexes "
+                           "WHERE schemaname NOT IN ('pg_catalog','information_schema') "
+                           "AND schemaname NOT LIKE 'pg_toast%' ORDER BY schemaname,indexname")
+            return {(str(row[0]), str(row[1])): str(row[2]) for row in cursor.fetchall()}
+    finally:
+        connection.close()
+
+
+def _copy_index(target: dict[str, Any], statement: str) -> None:
+    connection = psycopg2.connect(
+        host=target["host"], port=int(target["port"]), dbname=target["database"],
+        user=target["username"], password=target["password"],
+        sslmode=target.get("sslmode", "prefer"), connect_timeout=10,
+        options="-c statement_timeout=300000",
+    )
+    try:
+        with connection, connection.cursor() as cursor:
+            cursor.execute(statement)
+    finally:
+        connection.close()
 
 
 def _registry() -> dict[str, dict[str, Any]]:
@@ -226,3 +274,60 @@ def copy_designated_db_roles(args: dict[str, Any]) -> dict[str, Any]:
                 process.kill()
         return {"available": False, "started": bool(source_process), "plan": plan,
                 "reason": f"Role copy could not start ({type(exc).__name__})"}
+
+
+def copy_designated_db_indexes(args: dict[str, Any]) -> dict[str, Any]:
+    dbname = str(args.get("dbname") or "").strip()
+    resource = str(args.get("resource") or "").strip()
+    port = args.get("expected_port")
+    workers = args.get("workers", 1)
+    if not dbname or len(dbname) > 128:
+        raise ValueError("dbname must be a non-empty database name")
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError("expected_port must be an integer from 1 through 65535")
+    if isinstance(workers, bool) or not isinstance(workers, int) or not 1 <= workers <= 16:
+        raise ValueError("workers must be an integer from 1 through 16")
+    pair = _selected_pair(args)
+    if pair is None:
+        return {"available": False, "reason": "Source or target saved connection could not be resolved"}
+    source, target, source_name, target_name = pair
+    if str(target.get("database")) != dbname or int(target.get("port")) != port:
+        raise ValueError("dbname and expected_port must match the saved target connection")
+    plan_base = {"source_connection": source_name, "source_database": str(source["database"]),
+                 "target_connection": target_name, "target_database": dbname,
+                 "target_host": str(target["host"]), "target_port": port,
+                 "operation": "copy missing indexes"}
+    if not bool(args.get("connect", True)):
+        return {"available": True, "connected": False, "plan": plan_base}
+    try:
+        source_indexes = _index_rows(source)
+        target_indexes = _index_rows(target)
+    except Exception as exc:
+        return {"available": False, "connected": False, "plan": plan_base,
+                "reason": f"Index catalog lookup failed ({type(exc).__name__})"}
+    missing = [(key, definition) for key, definition in source_indexes.items() if key not in target_indexes]
+    names = [{"schema": schema, "index": name} for (schema, name), _ in missing]
+    plan = {**plan_base, "source_index_count": len(source_indexes),
+            "target_index_count": len(target_indexes), "missing_count": len(missing),
+            "missing": names[:200], "missing_truncated": len(names) > 200,
+            "workers": workers}
+    if bool(args.get("dry_run", True)) or not bool(args.get("confirm", False)):
+        return {"available": True, "connected": True, "dry_run": True,
+                "confirm_required": not bool(args.get("confirm", False)), "plan": plan}
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    created: list[dict[str, str]] = []
+    failures: list[dict[str, str]] = []
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="designated-index-copy") as pool:
+        futures = {pool.submit(_copy_index, target, definition): key for key, definition in missing}
+        for future in as_completed(futures):
+            schema, index = futures[future]
+            try:
+                future.result()
+                created.append({"schema": schema, "index": index})
+            except Exception as exc:
+                failures.append({"schema": schema, "index": index,
+                                 "error_type": type(exc).__name__})
+    return {"available": not failures, "connected": True, "dry_run": False,
+            "created_count": len(created), "created": created[:200],
+            "failures": failures[:200], "plan": plan}

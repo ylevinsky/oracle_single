@@ -141,6 +141,7 @@ _CORE_TOOLS = {
     "follow_infrastructure_job",
     "fail_infrastructure_job",
     "resume_infrastructure_job",
+    "infrastructure_local_branch_test",
     "announce_pr_approval",
     "slack_bot_send_message",
     "report_not_approved_prs_to_slack",
@@ -919,6 +920,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from infrastructure_local_test_tools import infrastructure_local_pg_tests
 
         return infrastructure_local_pg_tests(args)
+    if spec.name == "infrastructure_local_branch_test":
+        from infrastructure_local_test_tools import infrastructure_local_branch_test
+
+        return infrastructure_local_branch_test(args)
     if spec.name in {"infrastructure_staging_e2e_status", "infrastructure_staging_e2e_api_status"}:
         from staging_e2e_status_tools import infrastructure_staging_e2e_api_status, infrastructure_staging_e2e_status
 

@@ -220,6 +220,10 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
         from designated_db_tools import copy_designated_db_table_data
 
         return copy_designated_db_table_data(args)
+    if name == "copy_designated_db_database":
+        from designated_db_tools import copy_designated_db_database
+
+        return copy_designated_db_database(args)
     if name == "partition_strategy_suggest":
         schema=str(args.get("schema","public")); table=str(args["table"])
         with connect() as connection:

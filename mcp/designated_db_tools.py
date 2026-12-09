@@ -576,3 +576,95 @@ def copy_designated_db_table_data(args: dict[str, Any]) -> dict[str, Any]:
     return {"available": not failures, "connected": True, "dry_run": False,
             "copied": copied, "copied_count": len(copied), "failures": failures,
             "plan": plan}
+
+
+def copy_designated_db_database(args: dict[str, Any]) -> dict[str, Any]:
+    dbname = str(args.get("dbname") or "").strip()
+    port = args.get("expected_port")
+    timeout = args.get("timeout_seconds", 3600)
+    if not dbname or len(dbname) > 128 or any(ord(ch) < 32 for ch in dbname):
+        raise ValueError("dbname must be a valid target database name")
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError("expected_port must be an integer from 1 through 65535")
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 86400:
+        raise ValueError("timeout_seconds must be an integer from 1 through 86400")
+    pair = _selected_pair(args)
+    if pair is None:
+        return {"available": False, "reason": "Source or target saved connection could not be resolved"}
+    source, target, source_name, target_name = pair
+    if str(target.get("database")) != dbname or int(target.get("port")) != port:
+        raise ValueError("dbname and expected_port must match the saved target connection")
+    if (str(source.get("host")).casefold() == str(target.get("host")).casefold()
+            and int(source.get("port")) == int(target.get("port"))
+            and str(source.get("database")).casefold() == dbname.casefold()):
+        raise ValueError("source and target identify the same PostgreSQL database")
+    plan = {"source_connection": source_name, "source_database": str(source["database"]),
+            "target_connection": target_name, "target_database": dbname,
+            "target_host": str(target["host"]), "target_port": port,
+            "operation": "restore source database objects over target objects",
+            "no_owner": True, "no_acl": True, "timeout_seconds": timeout}
+    if not bool(args.get("connect", True)):
+        return {"available": True, "connected": False, "plan": plan}
+    if bool(args.get("dry_run", True)) or not bool(args.get("confirm", False)):
+        return {"available": True, "connected": False, "dry_run": True,
+                "confirm_required": not bool(args.get("confirm", False)), "plan": plan}
+    pg_dump = shutil.which("pg_dump.exe") or shutil.which("pg_dump")
+    pg_restore = shutil.which("pg_restore.exe") or shutil.which("pg_restore")
+    if not pg_dump or not pg_restore:
+        return {"available": False, "started": False, "plan": plan,
+                "reason": "pg_dump and pg_restore are required on PATH"}
+    source_env = os.environ.copy()
+    source_env.update({"PGHOST": str(source["host"]), "PGPORT": str(source["port"]),
+                       "PGUSER": str(source["username"]), "PGDATABASE": str(source["database"]),
+                       "PGPASSWORD": str(source["password"])})
+    target_env = os.environ.copy()
+    target_env.update({"PGHOST": str(target["host"]), "PGPORT": str(target["port"]),
+                       "PGUSER": str(target["username"]), "PGDATABASE": dbname,
+                       "PGPASSWORD": str(target["password"])})
+    for env, record in ((source_env, source), (target_env, target)):
+        if record.get("sslmode"):
+            env["PGSSLMODE"] = str(record["sslmode"])
+    source_process = restore_process = None
+    started = time.monotonic()
+    try:
+        source_process = subprocess.Popen(
+            [pg_dump, "--host", str(source["host"]), "--port", str(source["port"]),
+             "--username", str(source["username"]), "--dbname", str(source["database"]),
+             "--format=custom", "--no-owner", "--no-acl"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=source_env, shell=False)
+        restore_process = subprocess.Popen(
+            [pg_restore, "--host", str(target["host"]), "--port", str(target["port"]),
+             "--username", str(target["username"]), "--dbname", dbname,
+             "--clean", "--if-exists", "--exit-on-error", "--no-owner", "--no-acl"],
+            stdin=source_process.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            env=target_env, shell=False)
+        if source_process.stdout:
+            source_process.stdout.close()
+        _, restore_error = restore_process.communicate(timeout=timeout)
+        remaining = max(1, timeout - int(time.monotonic() - started))
+        source_error = source_process.communicate(timeout=remaining)[1]
+        completed = restore_process.returncode == 0 and source_process.returncode == 0
+        return {"available": completed, "started": True, "completed": completed,
+                "source_exit_code": source_process.returncode,
+                "restore_exit_code": restore_process.returncode,
+                "plan": plan,
+                "reason": None if completed else "Database copy failed; diagnostics were suppressed"}
+    except subprocess.TimeoutExpired:
+        for process in (restore_process, source_process):
+            if process is not None and process.poll() is None:
+                process.kill()
+        for process in (restore_process, source_process):
+            if process is not None:
+                try:
+                    process.communicate(timeout=5)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+        return {"available": False, "started": True, "timed_out": True,
+                "plan": plan, "reason": "Database copy exceeded its time limit"}
+    except OSError as exc:
+        for process in (restore_process, source_process):
+            if process is not None and process.poll() is None:
+                process.kill()
+        return {"available": False, "started": bool(source_process), "plan": plan,
+                "reason": f"Database copy could not start ({type(exc).__name__})"}

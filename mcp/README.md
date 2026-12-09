@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Four hundred six contracts dispatch
+arguments against the source JSON Schemas. Four hundred seven contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -348,3 +348,5 @@ Google Drive comment writing supports create, reply, resolve/reopen, and edits, 
 Model-gateway usage can be summarized by model and day for a bounded 90-day window, with optional raw bucket data.
 
 Designated PostgreSQL database catalogs can be compared read-only through saved source and target connection records, with port/database checks and bounded object-name differences.
+
+Designated PostgreSQL role copying is preview-first, requires confirmation to run, and excludes role password hashes while keeping connection credentials out of process arguments.

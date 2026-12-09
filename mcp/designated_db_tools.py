@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -125,3 +128,101 @@ def diff_designated_db_catalog(args: dict[str, Any]) -> dict[str, Any]:
                            for value in differences.values())
     return {"available": True, "connected": True, "pair": pair,
             "differences": differences, "difference_count": difference_count}
+
+
+def copy_designated_db_roles(args: dict[str, Any]) -> dict[str, Any]:
+    dbname = str(args.get("dbname") or "").strip()
+    resource = str(args.get("resource") or "").strip()
+    port = args.get("expected_port")
+    workers = args.get("workers", 1)
+    if not dbname or len(dbname) > 128:
+        raise ValueError("dbname must be a non-empty database name")
+    if not resource or len(resource) > 128:
+        raise ValueError("resource must identify the saved target connection")
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError("expected_port must be an integer from 1 through 65535")
+    if isinstance(workers, bool) or not isinstance(workers, int) or not 1 <= workers <= 16:
+        raise ValueError("workers must be an integer from 1 through 16")
+    registry = _registry()
+    source_name = os.environ.get("POSTGRES_COMMON_CONNECTION", "local_rag").strip()
+    source = registry.get(source_name)
+    matches = [(name, record) for name, record in registry.items()
+               if name.casefold() == resource.casefold()
+               or str(record.get("host") or "").casefold() == resource.casefold()]
+    if not isinstance(source, dict) or len(matches) != 1:
+        return {"available": False, "reason": "Source or target saved connection could not be resolved"}
+    target_name, target = matches[0]
+    source = _validate_record(source_name, source)
+    target = _validate_record(target_name, target)
+    if str(target.get("database")) != dbname or int(target.get("port")) != port:
+        raise ValueError("dbname and expected_port must match the saved target connection")
+    pair = {"source_connection": source_name, "source_database": str(source.get("database")),
+            "target_connection": target_name, "target_database": dbname,
+            "target_host": str(target.get("host")), "target_port": port,
+            "role_passwords_included": False}
+    if not bool(args.get("connect", True)):
+        return {"available": True, "connected": False, "pair": pair}
+    plan = {**pair, "operation": "copy PostgreSQL roles without role password hashes"}
+    if bool(args.get("dry_run", True)) or not bool(args.get("confirm", False)):
+        return {"available": True, "dry_run": True, "started": False,
+                "confirm_required": not bool(args.get("confirm", False)), "plan": plan}
+    dumpall = shutil.which("pg_dumpall.exe") or shutil.which("pg_dumpall")
+    psql = shutil.which("psql.exe") or shutil.which("psql")
+    if not dumpall or not psql:
+        return {"available": False, "started": False, "plan": plan,
+                "reason": "pg_dumpall and psql are required on PATH"}
+    source_env = os.environ.copy()
+    source_env.update({"PGHOST": str(source["host"]), "PGPORT": str(source["port"]),
+                       "PGUSER": str(source["username"]), "PGDATABASE": str(source["database"]),
+                       "PGPASSWORD": str(source["password"])})
+    target_env = os.environ.copy()
+    target_env.update({"PGHOST": str(target["host"]), "PGPORT": str(target["port"]),
+                       "PGUSER": str(target["username"]), "PGDATABASE": str(target["database"]),
+                       "PGPASSWORD": str(target["password"])})
+    for env, record in ((source_env, source), (target_env, target)):
+        if record.get("sslmode"):
+            env["PGSSLMODE"] = str(record["sslmode"])
+    timeout = 600
+    source_process = target_process = None
+    started = time.monotonic()
+    try:
+        source_process = subprocess.Popen(
+            [dumpall, "--host", str(source["host"]), "--port", str(source["port"]),
+             "--username", str(source["username"]), "--roles-only", "--no-role-passwords"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=source_env, shell=False)
+        target_process = subprocess.Popen(
+            [psql, "--host", str(target["host"]), "--port", str(target["port"]),
+             "--username", str(target["username"]), "--dbname", dbname,
+             "--no-psqlrc", "--set", "ON_ERROR_STOP=1"],
+            stdin=source_process.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            env=target_env, shell=False)
+        if source_process.stdout:
+            source_process.stdout.close()
+        _, target_error = target_process.communicate(timeout=timeout)
+        source_error = source_process.communicate(timeout=max(1, timeout - int(time.monotonic() - started)))[1]
+        if target_process.returncode or source_process.returncode:
+            return {"available": False, "started": True, "completed": False,
+                    "plan": plan, "reason": "Role copy failed; diagnostics suppressed",
+                    "source_exit_code": source_process.returncode,
+                    "target_exit_code": target_process.returncode}
+        return {"available": True, "started": True, "completed": True,
+                "plan": plan, "role_passwords_included": False}
+    except subprocess.TimeoutExpired:
+        for process in (target_process, source_process):
+            if process is not None and process.poll() is None:
+                process.kill()
+        for process in (target_process, source_process):
+            if process is not None:
+                try:
+                    process.communicate(timeout=5)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+        return {"available": False, "started": True, "timed_out": True,
+                "plan": plan, "reason": "Role copy exceeded the 600 second limit"}
+    except OSError as exc:
+        for process in (target_process, source_process):
+            if process is not None and process.poll() is None:
+                process.kill()
+        return {"available": False, "started": bool(source_process), "plan": plan,
+                "reason": f"Role copy could not start ({type(exc).__name__})"}

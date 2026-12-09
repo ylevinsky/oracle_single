@@ -65,6 +65,7 @@ _CORE_TOOLS = {
     "run_operations_job",
     "run_gcp_storage_headroom",
     "refresh_airflow_postgres_dag",
+    "regenerate_pq_workbook",
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
     "test_valkey_auth",
@@ -779,6 +780,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from airflow_dag_tools import refresh_airflow_postgres_dag
 
         return refresh_airflow_postgres_dag(args)
+    if spec.name == "regenerate_pq_workbook":
+        from pq_workbook_tools import regenerate_pq_workbook
+
+        return regenerate_pq_workbook(args)
     if spec.name in {"list_db_entries", "list_db_info_entries", "db_entry_schema", "check_db_info_registration", "find_db_instance_references", "check_instance_consistency", "check_rds_dr_replica_overrides"}:
         from database_registry_tools import check_db_info_registration, check_instance_consistency, check_rds_dr_replica_overrides, db_entry_schema, find_db_instance_references, list_db_entries, list_db_info_entries
 

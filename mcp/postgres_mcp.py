@@ -130,6 +130,7 @@ _CORE_TOOLS = {
     "slack_family_post",
     "slack_family_read",
     "slack_request_and_wait",
+    "sonar_pr_diagnostics",
     "list_azure_support_tickets",
     "create_azure_support_ticket",
     "create_aws_support_case",
@@ -881,6 +882,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                 "slack_family_post": slack_family_post,
                 "slack_family_read": slack_family_read,
                 "slack_request_and_wait": slack_request_and_wait}[spec.name](args)
+    if spec.name == "sonar_pr_diagnostics":
+        from sonar_tools import sonar_pr_diagnostics
+
+        return sonar_pr_diagnostics(args)
     if spec.name == "inspect_db_pull_request":
         from pr_db_inspection import inspect_db_pull_request
 

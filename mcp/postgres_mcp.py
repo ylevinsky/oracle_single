@@ -83,6 +83,7 @@ _CORE_TOOLS = {
     "run_aws_staging_e2e_cleanup",
     "github_app_private_key",
     "set_db_info_hostname_password",
+    "artifact_cli",
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
     "test_valkey_auth",
@@ -728,6 +729,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from db_info_hostname_password_tools import set_db_info_hostname_password
 
         return set_db_info_hostname_password(args)
+    if spec.name == "artifact_cli":
+        from artifact_cli_tools import artifact_cli
+
+        return artifact_cli(args)
     if spec.name == "cleanup_e2e_azure_staging_servers":
         from azure_staging_tools import cleanup_e2e_azure_staging_servers
 

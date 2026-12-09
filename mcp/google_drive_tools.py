@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import mimetypes
 import os
 import re
+import secrets
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -51,6 +53,31 @@ def _json(token: str, path: str, params: dict[str, Any] | None = None) -> tuple[
     if not isinstance(result, dict):
         return None, "Google Drive returned an unexpected response", None
     return result, None, None
+
+
+def _write_json(token: str, method: str, path: str, payload: dict[str, Any],
+                params: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str | None, int | None]:
+    url = _API + path + (("?" + urlencode(params)) if params else "")
+    request = Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                      headers={"Authorization": f"Bearer {token}",
+                               "Accept": "application/json", "Content-Type": "application/json",
+                               "User-Agent": "postgres-common-mcp/1"}, method=method)
+    try:
+        with urlopen(request, timeout=30) as response:
+            raw = response.read(2 * 1024 * 1024 + 1)
+    except HTTPError as exc:
+        return None, "Google Drive rejected the request", exc.code
+    except (URLError, TimeoutError, OSError) as exc:
+        return None, f"Google Drive request failed ({type(exc).__name__})", None
+    if len(raw) > 2 * 1024 * 1024:
+        return None, "Google Drive response exceeded 2 MiB", None
+    if not raw:
+        return {}, None, None
+    try:
+        result = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        return None, "Google Drive returned invalid JSON", None
+    return (result, None, None) if isinstance(result, dict) else (None, "Google Drive returned an unexpected response", None)
 
 
 def _escaped_query(value: str) -> str:
@@ -207,3 +234,125 @@ def google_drive_comments_list(args: dict[str, Any]) -> dict[str, Any]:
     return {"available": True, "file_id": file_id, "comments": normalized,
             "next_page_token": result.get("nextPageToken"),
             "returned": len(normalized)}
+
+
+def google_drive_delete(args: dict[str, Any]) -> dict[str, Any]:
+    file_id = args.get("file_id")
+    if not isinstance(file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", file_id):
+        raise ValueError("file_id must be a Google Drive file ID")
+    if args.get("action") != "trash":
+        raise ValueError("action must be trash")
+    if not args.get("confirm", False):
+        return {"available": True, "file_id": file_id, "trashed": False,
+                "confirm_required": True, "message": "Set confirm=true to move the file to Drive trash."}
+    token = _token()
+    if not token:
+        return {"available": False, "file_id": file_id,
+                "reason": "Set GOOGLE_OAUTH_ACCESS_TOKEN to update Google Drive"}
+    result, error, status = _write_json(token, "PATCH", "/files/" + quote(file_id, safe=""),
+                                        {"trashed": True}, {"fields": "id,name,trashed"})
+    if error:
+        return {"available": False, "file_id": file_id, "status_code": status, "reason": error}
+    return {"available": True, "file_id": file_id, "name": result.get("name"),
+            "trashed": bool(result.get("trashed"))}
+
+
+def google_drive_share(args: dict[str, Any]) -> dict[str, Any]:
+    file_id = args.get("file_id")
+    if not isinstance(file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", file_id):
+        raise ValueError("file_id must be a Google Drive file ID")
+    permission_type = str(args.get("type") or "anyone").casefold()
+    role = str(args.get("role") or "reader").casefold()
+    if permission_type not in {"anyone", "user"} or role not in {"reader", "commenter", "writer"}:
+        raise ValueError("type must be anyone or user; role must be reader, commenter, or writer")
+    payload: dict[str, Any] = {"type": permission_type, "role": role}
+    if permission_type == "user":
+        email = args.get("email")
+        if not isinstance(email, str) or not re.fullmatch(r"[^\s@<>]{1,128}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,63}", email):
+            raise ValueError("email is required for user permissions")
+        payload["emailAddress"] = email
+    token = _token()
+    if not token:
+        return {"available": False, "file_id": file_id,
+                "reason": "Set GOOGLE_OAUTH_ACCESS_TOKEN to update Google Drive permissions"}
+    result, error, status = _write_json(token, "POST", "/files/" + quote(file_id, safe="") + "/permissions",
+                                        payload, {"fields": "id,type,role,emailAddress,allowFileDiscovery"})
+    if error:
+        return {"available": False, "file_id": file_id, "status_code": status, "reason": error}
+    return {"available": True, "file_id": file_id,
+            "permission": {key: result.get(key) for key in
+                           ("id", "type", "role", "emailAddress", "allowFileDiscovery") if key in result}}
+
+
+def google_drive_upload(args: dict[str, Any]) -> dict[str, Any]:
+    local_path = args.get("local_path")
+    if not isinstance(local_path, str) or not local_path.strip():
+        raise ValueError("local_path must identify a regular local file")
+    source = Path(local_path).expanduser()
+    if source.is_symlink() or not source.is_file():
+        return {"available": False, "reason": "local_path must be a regular non-symlink file"}
+    if source.stat().st_size > 25 * 1024 * 1024:
+        return {"available": False, "reason": "Upload is limited to 25 MiB"}
+    file_id = args.get("file_id")
+    if file_id is not None and (not isinstance(file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", file_id)):
+        raise ValueError("file_id must be a Google Drive file ID")
+    folder_id = args.get("folder_id")
+    if folder_id is not None and (not isinstance(folder_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", folder_id)):
+        raise ValueError("folder_id must be a Google Drive folder ID")
+    name = str(args.get("name") or source.name).strip()
+    if not name or len(name) > 255 or any(ch in name for ch in ("/", "\\", "\x00")):
+        raise ValueError("name must be a safe file name of at most 255 characters")
+    mime_type = str(args.get("mime_type") or mimetypes.guess_type(name)[0] or "application/octet-stream")
+    if len(mime_type) > 255 or not re.fullmatch(r"[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+", mime_type):
+        raise ValueError("mime_type must be a valid media type")
+    if not args.get("confirm", False):
+        return {"available": True, "uploaded": False, "confirm_required": True,
+                "file_id": file_id, "name": name, "size_bytes": source.stat().st_size,
+                "message": "Set confirm=true to upload the selected local file."}
+    token = _token()
+    if not token:
+        return {"available": False, "uploaded": False,
+                "reason": "Set GOOGLE_OAUTH_ACCESS_TOKEN to upload to Google Drive"}
+    metadata: dict[str, Any] = {"name": name}
+    if folder_id and file_id is None:
+        metadata["parents"] = [folder_id]
+    boundary = "mcp_" + secrets.token_hex(16)
+    try:
+        content = source.read_bytes()
+    except OSError as exc:
+        return {"available": False, "reason": f"Local file could not be read ({type(exc).__name__})"}
+    body = (f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode()
+            + json.dumps(metadata, ensure_ascii=False).encode("utf-8")
+            + f"\r\n--{boundary}\r\nContent-Type: {mime_type}\r\n\r\n".encode()
+            + content + f"\r\n--{boundary}--".encode())
+    upload_path = ("/files/" + quote(file_id, safe="") if file_id else "/files")
+    url = "https://www.googleapis.com/upload/drive/v3" + upload_path + "?" + urlencode(
+        {"uploadType": "multipart", "fields": "id,name,mimeType,webViewLink"})
+    request = Request(url, data=body,
+                      headers={"Authorization": f"Bearer {token}",
+                               "Content-Type": f"multipart/related; boundary={boundary}",
+                               "Accept": "application/json"},
+                      method="PATCH" if file_id else "POST")
+    try:
+        with urlopen(request, timeout=90) as response:
+            raw = response.read(1024 * 1024 + 1)
+    except HTTPError as exc:
+        return {"available": False, "uploaded": False, "status_code": exc.code,
+                "reason": "Google Drive rejected the upload"}
+    except (URLError, TimeoutError, OSError) as exc:
+        return {"available": False, "uploaded": False,
+                "reason": f"Google Drive upload failed ({type(exc).__name__})"}
+    if len(raw) > 1024 * 1024:
+        return {"available": False, "uploaded": True,
+                "reason": "Upload completed but metadata response exceeded 1 MiB"}
+    try:
+        result = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        return {"available": False, "uploaded": True,
+                "reason": "Upload completed but Google Drive returned invalid metadata"}
+    if not isinstance(result, dict):
+        return {"available": False, "uploaded": True,
+                "reason": "Upload completed but Google Drive returned unexpected metadata"}
+    return {"available": True, "uploaded": True, "file_id": result.get("id"),
+            "name": result.get("name"), "mime_type": result.get("mimeType"),
+            "web_view_link": result.get("webViewLink"), "size_bytes": len(content)}

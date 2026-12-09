@@ -442,3 +442,67 @@ def gmail_imap_delete_old_mail(args: dict[str, Any]) -> dict[str, Any]:
                 client.logout()
             except (imaplib.IMAP4.error, OSError):
                 pass
+
+
+def gmail_imap_empty_spam(args: dict[str, Any]) -> dict[str, Any]:
+    account = str(args.get("account") or "default").strip()
+    if not _ACCOUNT.fullmatch(account):
+        raise ValueError("account contains unsupported characters")
+    confirm = bool(args.get("confirm", False))
+    credentials = _credentials(account)
+    if credentials is None:
+        return {"available": False, "account": account,
+                "reason": "Configure this account with GMAIL_IMAP_ACCOUNTS_JSON or GMAIL_IMAP_USER and GMAIL_IMAP_APP_PASSWORD"}
+    mailbox = "[Gmail]/Spam"
+    client: imaplib.IMAP4_SSL | None = None
+    try:
+        client = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=25)
+        client.login(*credentials)
+        status, _ = client.select(mailbox, readonly=not confirm)
+        if status != "OK":
+            return {"available": False, "account": account,
+                    "reason": "Gmail could not select the Spam mailbox"}
+        status, data = client.uid("SEARCH", None, "ALL")
+        if status != "OK" or not data or not isinstance(data[0], bytes):
+            return {"available": False, "account": account,
+                    "reason": "Gmail Spam mailbox search failed"}
+        uids = data[0].split()
+        if not confirm:
+            return {"available": True, "account": account, "mailbox": mailbox,
+                    "matched_count": len(uids),
+                    "preview_uids": [value.decode("ascii", errors="replace") for value in uids[:100]],
+                    "truncated": len(uids) > 100, "changed": False,
+                    "message": "Preview only; set confirm=true to permanently delete Spam messages"}
+        if len(uids) > 500:
+            return {"available": False, "account": account, "mailbox": mailbox,
+                    "matched_count": len(uids), "changed": False,
+                    "reason": "More than 500 messages matched; use Gmail to review and empty Spam in smaller batches"}
+        if not uids:
+            return {"available": True, "account": account, "mailbox": mailbox,
+                    "matched_count": 0, "changed": False}
+        uid_set = b",".join(uids).decode("ascii")
+        status, _ = client.uid("STORE", uid_set, "+FLAGS.SILENT", "(\\Deleted)")
+        if status != "OK":
+            return {"available": False, "account": account, "mailbox": mailbox,
+                    "matched_count": len(uids), "changed": False,
+                    "reason": "Gmail could not mark Spam messages for deletion"}
+        status, _ = client.expunge()
+        if status != "OK":
+            return {"available": False, "account": account, "mailbox": mailbox,
+                    "matched_count": len(uids), "changed": False,
+                    "reason": "Gmail could not expunge Spam messages"}
+        return {"available": True, "account": account, "mailbox": mailbox,
+                "matched_count": len(uids), "changed_count": len(uids),
+                "changed": True, "action": "permanently_deleted"}
+    except imaplib.IMAP4.error:
+        return {"available": False, "account": account,
+                "reason": "Gmail IMAP authentication or request failed; response details suppressed"}
+    except (OSError, TimeoutError, ValueError):
+        return {"available": False, "account": account,
+                "reason": "Gmail IMAP connection or response failed"}
+    finally:
+        if client is not None:
+            try:
+                client.logout()
+            except (imaplib.IMAP4.error, OSError):
+                pass

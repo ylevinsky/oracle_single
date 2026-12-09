@@ -239,13 +239,14 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
         if not obj: raise ValueError("name or object_name is required")
         if kind=="extension":
             return _simple_query("SELECT e.extname AS name,n.nspname AS schema,e.extversion AS version,pg_get_userbyid(e.extowner) AS owner FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE n.nspname=%s AND e.extname=%s",(schema,obj),connect,1,"object")
-        relkinds={"table":"r","view":"v","sequence":"S"}
-        if kind not in relkinds: raise ValueError("object_type must be table, view, sequence, or extension")
+        relkinds={"table":["r","p"],"partitioned_table":["p"],"view":["v"],"materialized_view":["m"],"foreign_table":["f"],"sequence":["S"]}
+        if kind not in relkinds:
+            raise ValueError("object_type must be table, partitioned_table, view, materialized_view, foreign_table, sequence, or extension")
         query="""SELECT c.oid::regclass::text AS qualified_name,c.relkind,pg_get_userbyid(c.relowner) AS owner,
                          pg_total_relation_size(c.oid) AS total_bytes,c.reltuples::bigint AS estimated_rows,
                          obj_description(c.oid,'pg_class') AS comment
                   FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                  WHERE n.nspname=%s AND c.relname=%s AND c.relkind=%s"""
+                  WHERE n.nspname=%s AND c.relname=%s AND c.relkind=ANY(%s)"""
         details=_simple_query(query,(schema,obj,relkinds[kind]),connect,1,"object")
         if details.get("object"):
             details["columns"]=_simple_query("SELECT column_name,data_type,is_nullable,column_default,ordinal_position FROM information_schema.columns WHERE table_schema=%s AND table_name=%s ORDER BY ordinal_position",(schema,obj),connect,2000,"columns")["columns"]

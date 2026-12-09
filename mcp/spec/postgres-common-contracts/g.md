@@ -806,7 +806,10 @@
       "type": "string",
       "enum": [
         "table",
+        "partitioned_table",
         "view",
+        "materialized_view",
+        "foreign_table",
         "sequence",
         "extension"
       ],

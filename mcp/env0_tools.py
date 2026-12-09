@@ -1318,3 +1318,131 @@ def approve_env0_named_destroys(args: dict[str, Any]) -> dict[str, Any]:
     except RuntimeError as exc:
         return {"available": False, "approved": False, "deployment_id": deployment_id,
                 "reason": str(exc)}
+
+
+def deploy_env0_environment_revision(args: dict[str, Any]) -> dict[str, Any]:
+    """Deploy a named revision only after an exact Env0 plan and destroy-address match."""
+    environment_id=str(args.get("environment_id") or "").strip()
+    revision=str(args.get("revision") or "").strip()
+    deployment_id=str(args.get("plan_deployment_id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",environment_id):
+        raise ValueError("environment_id contains unsupported characters")
+    if not re.fullmatch(r"[A-Za-z0-9_.:/@+-]{1,256}",revision):
+        raise ValueError("revision contains unsupported characters")
+    if deployment_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",deployment_id):
+        raise ValueError("plan_deployment_id contains unsupported characters")
+    expected=args.get("expected_destroy_addresses")
+    if not isinstance(expected,list) or len(expected)>500:
+        raise ValueError("expected_destroy_addresses must be a list of at most 500 addresses")
+    if any(not isinstance(item,str) or not item.strip() or len(item)>512 or any(ord(ch)<32 for ch in item) for item in expected):
+        raise ValueError("expected_destroy_addresses contains an invalid address")
+    expected_set={item.strip() for item in expected}
+    if len(expected_set)!=len(expected):
+        raise ValueError("expected_destroy_addresses must not contain duplicates")
+    try:
+        timeout_s=float(args.get("plan_timeout_s",7200)); poll_s=float(args.get("poll_s",15))
+    except (TypeError,ValueError):
+        raise ValueError("plan_timeout_s and poll_s must be numeric") from None
+    if not 60<=timeout_s<=7200 or not 0.01<=poll_s<=60:
+        raise ValueError("plan_timeout_s must be 60-7200 and poll_s must be 0.01-60")
+    dry_run=bool(args.get("dry_run",True)); confirm=bool(args.get("confirm",False))
+    base,auth=_env0_auth()
+    if not base or not auth:
+        return {"available":False,"deployed":False,"reason":"Set ENV0_API_KEY and ENV0_API_SECRET to use the Env0 API"}
+    try:
+        environment=_api_get(base,"/environments/"+quote(environment_id,safe=""),{},auth)
+        if isinstance(environment,dict) and isinstance(environment.get("environment"),dict):
+            environment=environment["environment"]
+        if not isinstance(environment,dict):
+            return {"available":False,"deployed":False,"reason":"Env0 returned an unexpected environment record"}
+        live_status=str(environment.get("status") or "").upper()
+        if bool(args.get("compare_live",True)) and live_status in {"INACTIVE","DELETED","DISABLED"}:
+            return {"available":True,"deployed":False,"reason":"Selected Env0 environment is inactive"}
+        created=False
+        if not deployment_id:
+            if not bool(args.get("allow_first_plan",False)):
+                return {"available":True,"deployed":False,"dry_run":dry_run,
+                        "environment_id":environment_id,"revision":revision,
+                        "reason":"Provide plan_deployment_id or set allow_first_plan=true to create the first plan"}
+            if dry_run or not confirm:
+                return {"available":True,"deployed":False,"dry_run":dry_run,
+                        "environment_id":environment_id,"revision":revision,
+                        "confirm_required":not confirm,
+                        "reason":"Set dry_run=false and confirm=true to create a plan for this revision"}
+            request=Request(base.rstrip("/")+"/environments/"+quote(environment_id,safe="")+"/deployments",
+                            data=json.dumps({"revision":revision}).encode("utf-8"),method="POST",
+                            headers={"Authorization":"Basic "+auth,"Accept":"application/json",
+                                     "Content-Type":"application/json","User-Agent":"postgres-common-mcp/1.0"})
+            try:
+                with urlopen(request,timeout=30) as response: raw=response.read(2_000_001)
+            except HTTPError as exc:
+                return {"available":False,"deployed":False,"reason":f"Env0 plan creation failed (HTTP {exc.code})"}
+            except (URLError,TimeoutError,OSError) as exc:
+                return {"available":False,"deployed":False,"reason":f"Env0 plan creation failed ({type(exc).__name__})"}
+            if len(raw)>2_000_000:
+                return {"available":False,"deployed":False,"reason":"Env0 plan creation response exceeded the 2 MB limit"}
+            try: value=json.loads(raw.decode("utf-8"))
+            except (UnicodeError,ValueError):
+                return {"available":False,"deployed":False,"reason":"Env0 returned invalid plan JSON"}
+            deployment=value.get("deployment",value) if isinstance(value,dict) else {}
+            deployment_id=str(deployment.get("id") or deployment.get("deploymentId") or "") if isinstance(deployment,dict) else ""
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",deployment_id):
+                return {"available":False,"deployed":False,"reason":"Env0 plan response had no valid deployment ID"}
+            created=True
+        deadline=time.monotonic()+timeout_s
+        terminal={"SUCCESS","FAILURE","TIMEOUT","CANCELLED","INTERNAL_FAILURE","ABORTED"}
+        while True:
+            deployment=_env0_deployment_record(base,auth,deployment_id)
+            status=str(deployment.get("status") or "").upper().replace(" ","_")
+            plan=deployment.get("plan") if isinstance(deployment.get("plan"),dict) else {}
+            changes=plan.get("resourceChanges") or plan.get("resource_changes")
+            if isinstance(changes,list) or status in terminal: break
+            remaining=deadline-time.monotonic()
+            if remaining<=0:
+                return {"available":True,"deployed":False,"created":created,"deployment_id":deployment_id,
+                        "timed_out":True,"reason":"Env0 plan did not produce structured changes before timeout"}
+            time.sleep(min(poll_s,remaining))
+        actual_environment=str(deployment.get("environmentId") or "")
+        actual_revision=str(deployment.get("revision") or deployment.get("revisionId") or "")
+        if actual_environment!=environment_id or actual_revision!=revision:
+            return {"available":True,"deployed":False,"created":created,"deployment_id":deployment_id,
+                    "reason":"Env0 plan does not match the requested environment and revision"}
+        if not isinstance(changes,list) or len(changes)>5000:
+            return {"available":True,"deployed":False,"created":created,"deployment_id":deployment_id,
+                    "reason":"Env0 deployment has no bounded structured resource change plan"}
+        destructive=set(); malformed=[]
+        for change in changes:
+            if not isinstance(change,dict): malformed.append("<invalid-change-record>"); continue
+            raw=change.get("action",change.get("actions")); actions=[raw] if isinstance(raw,str) else raw if isinstance(raw,list) else []
+            if not {str(action).casefold() for action in actions}&{"delete","destroy","replace","recreate"}: continue
+            address=next((change.get(key) for key in ("address","path","name","id") if isinstance(change.get(key),str) and change.get(key).strip()),None)
+            if not address or len(address)>512 or any(ord(ch)<32 for ch in address): malformed.append("<unidentified-destructive-change>")
+            else: destructive.add(address.strip())
+        gates={"environment_match":actual_environment==environment_id,
+               "revision_match":actual_revision==revision,
+               "destroy_addresses_match":destructive==expected_set and not malformed,
+               "environment_active":live_status not in {"INACTIVE","DELETED","DISABLED"}}
+        result={"available":True,"deployed":False,"dry_run":dry_run,"confirmed":confirm,
+                "created":created,"deployment_id":deployment_id,"environment_id":actual_environment,
+                "revision":actual_revision,"status":status,
+                "expected_destroy_addresses":sorted(expected_set),"observed_destroy_addresses":sorted(destructive),
+                "malformed_changes":malformed[:100],"gates":gates,"ready":all(gates.values())}
+        if not result["ready"]:
+            result["reason"]="Env0 plan failed the environment, revision, or exact destroy-address gate"; return result
+        if dry_run or not confirm:
+            result["confirmation_required"]="Set dry_run=false and confirm=true to approve this exact Env0 revision"; return result
+        if status!="WAITING_FOR_USER":
+            result["reason"]="Only an Env0 plan waiting for user approval can be deployed"; return result
+        _api_write(base,"PUT","/environments/deployments/"+quote(deployment_id,safe=""),auth)
+        deadline=time.monotonic()+timeout_s
+        while time.monotonic()<deadline:
+            deployment=_env0_deployment_record(base,auth,deployment_id)
+            status=str(deployment.get("status") or "UNKNOWN").upper().replace(" ","_")
+            if status in terminal: break
+            time.sleep(min(poll_s,max(0.0,deadline-time.monotonic())))
+        finished=status in terminal
+        result.update(deployed=status in {"SUCCESS","SUCCESS_WITH_WARNINGS"},status=status,
+                      finished=finished,timed_out=not finished)
+        return result
+    except RuntimeError as exc:
+        return {"available":False,"deployed":False,"deployment_id":deployment_id or None,"reason":str(exc)}

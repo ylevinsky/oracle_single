@@ -137,6 +137,7 @@ _CORE_TOOLS = {
     "add_db_info_entry",
     "append_ec2_authorized_key_via_ssm",
     "approve_env0_named_destroys",
+    "deploy_env0_environment_revision",
     "announce_pr_approval",
     "slack_bot_send_message",
     "report_not_approved_prs_to_slack",
@@ -622,6 +623,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from env0_tools import approve_env0_named_destroys
 
         return approve_env0_named_destroys(args)
+    if spec.name == "deploy_env0_environment_revision":
+        from env0_tools import deploy_env0_environment_revision
+
+        return deploy_env0_environment_revision(args)
     if spec.name == "check_gcp_connection_headroom":
         from gcp_connection_tools import check_gcp_connection_headroom
 

@@ -6,6 +6,7 @@ import json
 import os
 import re
 from html.parser import HTMLParser
+from datetime import date, timedelta
 from email import policy
 from email.errors import MessageError
 from email.parser import BytesParser
@@ -303,6 +304,109 @@ def gmail_imap_delete_marketing(args: dict[str, Any]) -> dict[str, Any]:
             return {"available": False, "account": account, "mailbox": "INBOX", "query": query,
                     "matched_count": len(uids), "changed": False,
                     "reason": "More than 500 messages matched; narrow the query before deleting"}
+        if not uids:
+            return {"available": True, "account": account, "mailbox": "INBOX", "query": query,
+                    "matched_count": 0, "changed": False}
+        uid_set = b",".join(uids).decode("ascii")
+        if permanent:
+            status, _ = client.uid("STORE", uid_set, "+FLAGS.SILENT", "(\\Deleted)")
+            if status != "OK":
+                return {"available": False, "account": account, "matched_count": len(uids),
+                        "changed": False, "reason": "Gmail could not mark messages for deletion"}
+            status, _ = client.expunge()
+            if status != "OK":
+                return {"available": False, "account": account, "matched_count": len(uids),
+                        "changed": False, "reason": "Gmail could not expunge permanently deleted messages"}
+            action = "permanently_deleted"
+        else:
+            status, _ = client.uid("STORE", uid_set, "+X-GM-LABELS.SILENT", "(\\Trash)")
+            if status != "OK":
+                return {"available": False, "account": account, "matched_count": len(uids),
+                        "changed": False, "reason": "Gmail could not move messages to Trash"}
+            action = "moved_to_trash"
+        return {"available": True, "account": account, "mailbox": "INBOX", "query": query,
+                "matched_count": len(uids), "changed_count": len(uids), "changed": True,
+                "action": action, "permanent": permanent}
+    except imaplib.IMAP4.error:
+        return {"available": False, "account": account,
+                "reason": "Gmail IMAP authentication or request failed; response details suppressed"}
+    except (OSError, TimeoutError, ValueError):
+        return {"available": False, "account": account,
+                "reason": "Gmail IMAP connection or response failed"}
+    finally:
+        if client is not None:
+            try:
+                client.logout()
+            except (imaplib.IMAP4.error, OSError):
+                pass
+
+
+def gmail_imap_delete_old_mail(args: dict[str, Any]) -> dict[str, Any]:
+    account = str(args.get("account") or "default").strip()
+    if not _ACCOUNT.fullmatch(account):
+        raise ValueError("account contains unsupported characters")
+    senders = args.get("senders")
+    if not isinstance(senders, list) or not 1 <= len(senders) <= 50:
+        raise ValueError("senders must contain 1 to 50 email addresses or domains")
+    selected_senders: list[str] = []
+    for raw in senders:
+        if not isinstance(raw, str) or not raw.strip() or len(raw) > 254:
+            raise ValueError("senders must contain non-empty email addresses or domains")
+        sender = raw.strip().casefold()
+        if not re.fullmatch(r"(?:[a-z0-9][a-z0-9._%+-]{0,63}@)?[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", sender):
+            raise ValueError("senders may contain only email addresses or domain names")
+        if sender not in selected_senders:
+            selected_senders.append(sender)
+    age = str(args.get("older_than") or "").strip().casefold()
+    cutoff: date | None = None
+    duration = re.fullmatch(r"([1-9][0-9]{0,3})([dwmy])", age)
+    absolute = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", age)
+    if duration:
+        amount = int(duration.group(1))
+        unit = duration.group(2)
+        days = amount * {"d": 1, "w": 7, "m": 30, "y": 365}[unit]
+        if days > 36500:
+            raise ValueError("older_than may not exceed 100 years")
+        cutoff = date.today() - timedelta(days=days)
+    elif absolute:
+        try:
+            cutoff = date(int(absolute.group(1)), int(absolute.group(2)), int(absolute.group(3)))
+        except ValueError:
+            raise ValueError("older_than must be a valid date or age such as 30d, 12w, 6m, or 2y") from None
+        if cutoff >= date.today():
+            raise ValueError("older_than date must be in the past")
+    else:
+        raise ValueError("older_than must be a date (YYYY-MM-DD) or age such as 30d, 12w, 6m, or 2y")
+    query = f"from:{{{' '.join(selected_senders)}}} before:{cutoff:%Y/%m/%d}"
+    confirm = bool(args.get("confirm", False))
+    permanent = bool(args.get("permanent", False))
+    credentials = _credentials(account)
+    if credentials is None:
+        return {"available": False, "account": account,
+                "reason": "Configure this account with GMAIL_IMAP_ACCOUNTS_JSON or GMAIL_IMAP_USER and GMAIL_IMAP_APP_PASSWORD"}
+    client: imaplib.IMAP4_SSL | None = None
+    try:
+        client = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=25)
+        client.login(*credentials)
+        status, _ = client.select("INBOX", readonly=not confirm)
+        if status != "OK":
+            return {"available": False, "account": account, "reason": "Gmail could not select INBOX"}
+        escaped = query.replace("\\", "\\\\").replace('"', '\\"')
+        status, data = client.uid("SEARCH", None, "X-GM-RAW", f'"{escaped}"')
+        if status != "OK" or not data or not isinstance(data[0], bytes):
+            return {"available": False, "account": account, "reason": "Gmail IMAP search failed"}
+        uids = data[0].split()
+        if not confirm:
+            return {"available": True, "account": account, "mailbox": "INBOX", "query": query,
+                    "matched_count": len(uids), "preview_uids": [value.decode("ascii", errors="replace") for value in uids[:100]],
+                    "truncated": len(uids) > 100, "changed": False,
+                    "permanent": permanent,
+                    "message": "Preview only; set confirm=true to permanently delete matches" if permanent
+                    else "Preview only; set confirm=true to move matching messages to Trash"}
+        if len(uids) > 500:
+            return {"available": False, "account": account, "mailbox": "INBOX", "query": query,
+                    "matched_count": len(uids), "changed": False,
+                    "reason": "More than 500 messages matched; narrow the sender list or age"}
         if not uids:
             return {"available": True, "account": account, "mailbox": "INBOX", "query": query,
                     "matched_count": 0, "changed": False}

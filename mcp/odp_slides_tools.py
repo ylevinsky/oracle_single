@@ -18,17 +18,17 @@ _SHAPE_TAGS = {f"{{{_NS['draw']}}}{name}" for name in
                ("frame", "custom-shape", "rect", "ellipse", "line", "connector", "caption", "polygon", "path")}
 
 
-def _path(value: Any, field: str, *, must_exist: bool) -> Path:
+def _path(value: Any, field: str, *, must_exist: bool, suffix: str = ".odp") -> Path:
     raw = str(value or "").strip()
     if not raw or len(raw) > 2048 or any(ord(ch) < 32 for ch in raw):
         raise ValueError(f"{field} must be a path of at most 2048 characters without controls")
     path = Path(raw).expanduser()
     if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
         raise ValueError(f"{field} must not be a symlink or junction")
-    if must_exist and (not path.is_file() or path.suffix.casefold() != ".odp"):
-        raise ValueError(f"{field} must identify an existing .odp file")
-    if not must_exist and path.suffix.casefold() != ".odp":
-        raise ValueError(f"{field} must have an .odp extension")
+    if must_exist and (not path.is_file() or path.suffix.casefold() != suffix):
+        raise ValueError(f"{field} must identify an existing {suffix} file")
+    if not must_exist and path.suffix.casefold() != suffix:
+        raise ValueError(f"{field} must have a {suffix} extension")
     return path.resolve(strict=must_exist)
 
 
@@ -115,7 +115,8 @@ def odp_slides(args: dict[str, Any]) -> dict[str, Any]:
     if isinstance(min_font, bool) or not isinstance(min_font, (int, float)) or not 1 <= float(min_font) <= 200:
         raise ValueError("min_font_pt must be between 1 and 200")
     raw_output = str(args.get("output_path") or "").strip()
-    output = _path(raw_output, "output_path", must_exist=False) if raw_output else None
+    output_suffix = ".html" if mode == "preview_html" else ".odp"
+    output = _path(raw_output, "output_path", must_exist=False, suffix=output_suffix) if raw_output else None
     if output and output.exists() and (output.is_symlink() or getattr(output, "is_junction", lambda: False)()):
         raise ValueError("output_path must not be a symlink or junction")
     if mode in {"inspect", "preview_html"}:

@@ -139,6 +139,7 @@ _CORE_TOOLS = {
     "open_gcloud_login_terminal",
     "restart_launchd_service",
     "repack_table",
+    "read_env0_deployment_output",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -511,11 +512,12 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from env0_tools import list_env0_environment_deployments
 
         return list_env0_environment_deployments(args)
-    if spec.name in {"describe_env0_db_drift", "describe_env0_deployment_failure"}:
-        from env0_tools import describe_env0_db_drift, describe_env0_deployment_failure
+    if spec.name in {"describe_env0_db_drift", "describe_env0_deployment_failure", "read_env0_deployment_output"}:
+        from env0_tools import describe_env0_db_drift, describe_env0_deployment_failure, read_env0_deployment_output
 
         return {"describe_env0_db_drift": describe_env0_db_drift,
-                "describe_env0_deployment_failure": describe_env0_deployment_failure}[spec.name](args)
+                "describe_env0_deployment_failure": describe_env0_deployment_failure,
+                "read_env0_deployment_output": read_env0_deployment_output}[spec.name](args)
     if spec.name == "describe_env0_environment_variables":
         from env0_tools import describe_env0_environment_variables
 

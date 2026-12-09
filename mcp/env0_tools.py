@@ -647,6 +647,121 @@ def describe_env0_deployment_failure(args: dict[str,Any]) -> dict[str,Any]:
         return {"available":False,"deployment_id":deployment_id or None,"reason":str(exc)}
 
 
+def read_env0_deployment_output(args: dict[str,Any]) -> dict[str,Any]:
+    """Read bounded, redacted outputs and step logs from an Env0 deployment."""
+    deployment_id=str(args.get("deployment_id") or "").strip()
+    environment_id=str(args.get("environment_id") or "").strip()
+    supplied_url=str(args.get("url") or "").strip()
+    if supplied_url:
+        parsed=urlsplit(supplied_url)
+        if parsed.scheme!="https" or not parsed.hostname or not (parsed.hostname=="env0.com" or parsed.hostname.endswith(".env0.com")):
+            raise ValueError("url must be an Env0 HTTPS URL")
+        if not deployment_id:
+            match=re.search(r"(?:^|/)deployments/([A-Za-z0-9_-]{1,256})(?:/|$)",parsed.path)
+            if match: deployment_id=match.group(1)
+        if not environment_id:
+            match=re.search(r"(?:^|/)environments/([A-Za-z0-9_-]{1,256})(?:/|$)",parsed.path)
+            if match: environment_id=match.group(1)
+    for label,value in (("deployment_id",deployment_id),("environment_id",environment_id)):
+        if value and not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",value):
+            raise ValueError(f"{label} contains unsupported characters")
+    if not deployment_id and not environment_id:
+        return {"available":False,"reason":"Provide a deployment ID or environment ID/URL"}
+
+    sources=args.get("sources") or ["outputs","log"]
+    if not isinstance(sources,list) or any(value not in {"outputs","log"} for value in sources):
+        raise ValueError("sources may contain only outputs and log")
+    sources=list(dict.fromkeys(sources))
+    selected_steps=args.get("steps") or []
+    if not isinstance(selected_steps,list) or len(selected_steps)>200 or any(
+            not isinstance(value,str) or not value.strip() or len(value)>256 for value in selected_steps):
+        raise ValueError("steps must contain at most 200 non-empty step names")
+    key_filter=str(args.get("key_filter") or "").strip().casefold()
+    if len(key_filter)>256:
+        raise ValueError("key_filter is limited to 256 characters")
+    max_lines=max(1,min(int(args.get("max_lines",200)),2000))
+    max_value_chars=max(100,min(int(args.get("max_value_chars",4000)),20000))
+    context_lines=max(0,min(int(args.get("context_lines",0)),5))
+    max_log_pages=max(1,min(int(args.get("max_log_pages",40)),40))
+    base,auth=_env0_auth()
+    if not base or not auth:
+        return {"available":False,"reason":"Set ENV0_API_KEY and ENV0_API_SECRET to use the Env0 API"}
+    try:
+        if not deployment_id:
+            deployments=_rows(_api_get(base,"/environments/"+quote(environment_id,safe="")+"/deployments",
+                                       {"limit":"100","offset":"0"},auth),"deployments")
+            deployments.sort(key=lambda item:str(item.get("createdAt") or item.get("startedAt") or ""),reverse=True)
+            if not deployments:
+                return {"available":True,"deployment_found":False,"environment_id":environment_id,
+                        "outputs":[],"logs":[],"reason":"No deployment was found in the latest 100 records"}
+            deployment_id=str(deployments[0].get("id") or deployments[0].get("deploymentLogId") or "")
+            if not deployment_id:
+                return {"available":False,"environment_id":environment_id,
+                        "reason":"Env0 returned a deployment without an ID"}
+        deployment=_env0_deployment_record(base,auth,deployment_id)
+        output_rows=[]
+        if "outputs" in sources:
+            raw_outputs=deployment.get("outputs") or deployment.get("outputVariables") or {}
+            if isinstance(raw_outputs,dict):
+                pairs=list(raw_outputs.items())
+            elif isinstance(raw_outputs,list):
+                pairs=[(str(item.get("name") or item.get("key") or ""),item)
+                       for item in raw_outputs if isinstance(item,dict)]
+            else:
+                pairs=[]
+            for key,value in pairs:
+                name=str(key)[:256]
+                if key_filter and key_filter not in name.casefold():
+                    continue
+                safe_value=_safe_env0_value(value,name)
+                rendered=json.dumps(safe_value,ensure_ascii=False,default=str)
+                output_rows.append({"key":name,"value":rendered[:max_value_chars],
+                                    "truncated":len(rendered)>max_value_chars})
+
+        log_rows=[]
+        logs_truncated=False
+        if "log" in sources:
+            steps=_env0_steps(base,auth,deployment_id)
+            if selected_steps:
+                wanted={value.casefold() for value in selected_steps}
+                steps=[step for step in steps if str(step.get("name") or "").casefold() in wanted]
+            if len(steps)>max_log_pages:
+                logs_truncated=True
+            events=[]
+            for step in steps[:max_log_pages]:
+                step_name=str(step.get("name") or "")
+                if not step_name:
+                    continue
+                rows,has_more=_env0_step_log(base,auth,deployment_id,step_name)
+                logs_truncated=logs_truncated or has_more
+                for event in rows:
+                    message=str(event.get("message") or "")
+                    row={"step":step_name[:256],"timestamp":event.get("timestamp"),
+                         "level":event.get("level"),"message":_safe_env0_value(message)[:max_value_chars]}
+                    haystack=(step_name+" "+message).casefold()
+                    events.append((row,not key_filter or key_filter in haystack))
+            selected_indices={i for i,(_,matched) in enumerate(events) if matched}
+            if key_filter and context_lines:
+                selected_indices.update(j for i in list(selected_indices)
+                                        for j in range(max(0,i-context_lines),min(len(events),i+context_lines+1)))
+            for index,(row,matched) in enumerate(events):
+                if not key_filter or index in selected_indices:
+                    if key_filter and not matched:
+                        row["context_only"]=True
+                    log_rows.append(row)
+                    if len(log_rows)>=max_lines:
+                        logs_truncated=True
+                        break
+        return {"available":True,"deployment_found":True,"deployment_id":deployment_id,
+                "environment_id":deployment.get("environmentId") or environment_id or None,
+                "status":deployment.get("status") or deployment.get("deploymentStatus"),
+                "outputs":output_rows[:max_lines],"logs":log_rows,
+                "outputs_truncated":len(output_rows)>max_lines,"logs_truncated":logs_truncated,
+                "sources":sources}
+    except RuntimeError as exc:
+        return {"available":False,"deployment_id":deployment_id or None,"reason":str(exc)}
+
+
 def describe_env0_environment_variables(args: dict[str,Any]) -> dict[str,Any]:
     """Read selected Env0 configuration variables while redacting sensitive values."""
     environment_id=str(args.get("environment_id") or "").strip()

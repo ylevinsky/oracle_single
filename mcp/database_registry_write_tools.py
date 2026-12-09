@@ -117,6 +117,223 @@ def _toml_dump(document: dict[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+class _JsoncReader:
+    """Parse JSONC while retaining source offsets for comment-preserving edits."""
+
+    def __init__(self, text: str):
+        self.text = text
+        self.position = 0
+        self.decoder = json.JSONDecoder()
+
+    def _skip(self) -> None:
+        while self.position < len(self.text):
+            if self.text[self.position].isspace():
+                self.position += 1
+            elif self.text.startswith("//", self.position):
+                newline = self.text.find("\n", self.position + 2)
+                self.position = len(self.text) if newline < 0 else newline + 1
+            elif self.text.startswith("/*", self.position):
+                close = self.text.find("*/", self.position + 2)
+                if close < 0:
+                    raise ValueError("unterminated JSONC block comment")
+                self.position = close + 2
+            else:
+                break
+
+    def _string(self) -> tuple[str, int, int]:
+        start = self.position
+        value, end = self.decoder.raw_decode(self.text[start:])
+        if not isinstance(value, str):
+            raise ValueError("JSONC object keys must be quoted strings")
+        self.position += end
+        return value, start, self.position
+
+    def parse(self) -> dict[str, Any]:
+        node = self._value()
+        self._skip()
+        if self.position != len(self.text) or node["kind"] != "object":
+            raise ValueError("JSONC registry root must be one object")
+        return node
+
+    def _value(self) -> dict[str, Any]:
+        self._skip()
+        if self.position >= len(self.text):
+            raise ValueError("unexpected end of JSONC input")
+        start = self.position
+        char = self.text[self.position]
+        if char == "{":
+            return self._object()
+        if char == "[":
+            return self._array()
+        value, end = self.decoder.raw_decode(self.text[self.position:])
+        self.position += end
+        return {"kind": "scalar", "start": start, "end": self.position, "value": value}
+
+    def _object(self) -> dict[str, Any]:
+        start = self.position
+        self.position += 1
+        members: list[dict[str, Any]] = []
+        self._skip()
+        if self.position < len(self.text) and self.text[self.position] == "}":
+            close = self.position
+            self.position += 1
+            return {"kind": "object", "start": start, "open_end": start + 1,
+                    "close": close, "end": self.position, "members": members}
+        while True:
+            self._skip()
+            key, key_start, key_end = self._string()
+            self._skip()
+            if self.position >= len(self.text) or self.text[self.position] != ":":
+                raise ValueError("expected ':' after JSONC object key")
+            self.position += 1
+            value = self._value()
+            self._skip()
+            comma_start = None
+            comma_end = None
+            if self.position < len(self.text) and self.text[self.position] == ",":
+                comma_start = self.position
+                self.position += 1
+                comma_end = self.position
+            members.append({"key": key, "key_start": key_start, "key_end": key_end,
+                            "value": value, "comma_start": comma_start, "comma_end": comma_end})
+            self._skip()
+            if self.position >= len(self.text):
+                raise ValueError("unterminated JSONC object")
+            if self.text[self.position] == "}":
+                close = self.position
+                self.position += 1
+                return {"kind": "object", "start": start, "open_end": start + 1,
+                        "close": close, "end": self.position, "members": members}
+            if comma_start is None:
+                raise ValueError("expected ',' or '}' in JSONC object")
+
+    def _array(self) -> dict[str, Any]:
+        start = self.position
+        self.position += 1
+        self._skip()
+        if self.position < len(self.text) and self.text[self.position] == "]":
+            self.position += 1
+            return {"kind": "array", "start": start, "end": self.position}
+        while True:
+            self._value()
+            self._skip()
+            if self.position < len(self.text) and self.text[self.position] == ",":
+                self.position += 1
+                self._skip()
+                if self.position < len(self.text) and self.text[self.position] == "]":
+                    self.position += 1
+                    return {"kind": "array", "start": start, "end": self.position}
+                continue
+            if self.position < len(self.text) and self.text[self.position] == "]":
+                self.position += 1
+                return {"kind": "array", "start": start, "end": self.position}
+            raise ValueError("expected ',' or ']' in JSONC array")
+
+
+def _jsonc_member(node: dict[str, Any], key: str) -> dict[str, Any] | None:
+    matches = [member for member in node.get("members", []) if member["key"] == key]
+    if len(matches) > 1:
+        raise ValueError(f"JSONC object contains duplicate key: {key}")
+    return matches[0] if matches else None
+
+
+def _jsonc_property_text(key: str, value: Any, child_indent: str) -> str:
+    encoded = json.dumps(value, ensure_ascii=False, indent=2)
+    if "\n" in encoded:
+        encoded = encoded.replace("\n", "\n" + child_indent)
+    return json.dumps(key, ensure_ascii=False) + ": " + encoded
+
+
+def _jsonc_insert(text: str, node: dict[str, Any], key: str, value: Any) -> str:
+    if _jsonc_member(node, key) is not None:
+        raise ValueError(f"JSONC object already contains key: {key}")
+    newline = "\r\n" if "\r\n" in text else "\n"
+    members = node["members"]
+    close = node["close"]
+    pretty = newline in text[node["start"]:node["end"]]
+    if members:
+        first_start = members[0]["key_start"]
+        first_line = text.rfind("\n", node["open_end"], first_start) + 1
+        child_indent = text[first_line:first_start]
+        if not child_indent.isspace() and child_indent != "":
+            child_indent = ""
+        if not child_indent:
+            close_line = text.rfind("\n", node["open_end"], close) + 1
+            parent_indent = text[close_line:close]
+            child_indent = (parent_indent if parent_indent.isspace() or not parent_indent else "") + "  "
+        prop = _jsonc_property_text(key, value, child_indent)
+        last = members[-1]
+        if last["comma_end"] is not None:
+            position = last["comma_end"]
+            insert = (newline + child_indent + prop) if pretty else (" " + prop)
+        else:
+            position = last["value"]["end"]
+            insert = (("," + newline + child_indent + prop) if pretty else (", " + prop))
+        return text[:position] + insert + text[position:]
+
+    close_line = text.rfind("\n", node["open_end"], close) + 1
+    close_indent = text[close_line:close]
+    if pretty and (not close_indent or close_indent.isspace()):
+        child_indent = close_indent + "  "
+        position = close_line
+        prop = _jsonc_property_text(key, value, child_indent)
+        insert = child_indent + prop + newline + close_indent
+    else:
+        position = close
+        child_indent = ""
+        prop = _jsonc_property_text(key, value, child_indent)
+        interior = text[node["open_end"]:close]
+        insert = (" " + prop + " " if interior.strip() else prop)
+    return text[:position] + insert + text[position:]
+
+
+def _jsonc_remove(text: str, node: dict[str, Any], key: str) -> str:
+    members = node["members"]
+    selected = _jsonc_member(node, key)
+    if selected is None:
+        raise KeyError("JSONC key was not found in the selected object")
+    index = members.index(selected)
+    member = members[index]
+    if member["comma_start"] is not None:
+        if index == len(members) - 1 and index > 0:
+            start = members[index - 1]["comma_start"]
+            if start is None:
+                raise ValueError("invalid JSONC property separators")
+            end = member["comma_end"]
+        else:
+            start, end = member["key_start"], member["comma_end"]
+    elif index > 0:
+        start = members[index - 1]["comma_start"]
+        if start is None:
+            raise ValueError("invalid JSONC property separators")
+        end = member["value"]["end"]
+    else:
+        start, end = member["key_start"], member["value"]["end"]
+    return text[:start] + text[end:]
+
+
+def _jsonc_edit(text: str, container_path: list[str], key: str, value: Any, remove: bool) -> str:
+    root = _JsoncReader(text).parse()
+    node = root
+    for index, component in enumerate(container_path):
+        if node["kind"] != "object":
+            raise ValueError("selected JSONC container is not an object")
+        member = _jsonc_member(node, component)
+        if member is None:
+            if remove:
+                raise KeyError("selected JSONC container was not found")
+            nested: Any = None
+            for part in reversed([*container_path[index + 1:], key]):
+                nested = {part: value} if nested is None else {part: nested}
+            return _jsonc_insert(text, node, component, nested)
+        node = member["value"]
+    if node["kind"] != "object":
+        raise ValueError("selected JSONC container is not an object")
+    if remove:
+        return _jsonc_remove(text, node, key)
+    return _jsonc_insert(text, node, key, value)
+
+
 def _serialize(path: Path, document: dict[str, Any]) -> str:
     suffix = path.suffix.casefold()
     if suffix == ".json":
@@ -215,7 +432,13 @@ def _edit(args: dict[str, Any], remove: bool) -> dict[str, Any]:
         return result
     suffix = path.suffix.casefold()
     if suffix == ".jsonc":
-        result.update(changed=False, reason="JSONC edits are not supported because rewriting would discard comments")
+        source = path.read_text(encoding="utf-8")
+        container_path = [map_var if map_var else kind]
+        if parent:
+            container_path.append(parent)
+        content = _jsonc_edit(source, container_path, key, entry, remove)
+        _write_atomic(path, content)
+        result.update(changed=True, dry_run=False, comments_preserved=True)
         return result
     if remove:
         del target[key]

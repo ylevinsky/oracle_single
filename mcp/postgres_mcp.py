@@ -56,6 +56,8 @@ _CORE_TOOLS = {
     "verify_shared_cache_params",
     "infrastructure_local_worker_status",
     "infrastructure_local_worker_start",
+    "infrastructure_local_worker_stop",
+    "infrastructure_local_worker_submit",
     "sync_tool_docs",
     "aws_knowledge_call",
     "aws_knowledge_get_regional_availability",
@@ -882,6 +884,14 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from infrastructure_worker_tools import infrastructure_local_worker_start
 
         return infrastructure_local_worker_start(args)
+    if spec.name == "infrastructure_local_worker_stop":
+        from infrastructure_worker_tools import infrastructure_local_worker_stop
+
+        return infrastructure_local_worker_stop(args)
+    if spec.name == "infrastructure_local_worker_submit":
+        from infrastructure_worker_tools import infrastructure_local_worker_submit
+
+        return infrastructure_local_worker_submit(args)
     if spec.name == "sync_tool_docs":
         from tool_docs_sync import sync_tool_docs
 

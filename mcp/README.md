@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred ninety-one contracts dispatch
+arguments against the source JSON Schemas. Three hundred ninety-two contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -328,3 +328,5 @@ Sonar pull request diagnostics can return the quality gate and a bounded issue s
 Shared-cache setup can be previewed or run from an administrator-configured script path; execution is confirmation-gated and output is bounded and redacted.
 
 Configured PostgreSQL cluster backup is available through the existing pg_dumpall path, with optional resume directory, bounded timeout, and role password hashes excluded by policy.
+
+Approval requests can gather open PRs awaiting review from configured repositories and post a bounded digest to Slack, with dry-run support.

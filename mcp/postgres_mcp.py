@@ -132,6 +132,7 @@ _CORE_TOOLS = {
     "slack_request_and_wait",
     "sonar_pr_diagnostics",
     "run_shared_cache_script",
+    "request_pr_approvals",
     "list_azure_support_tickets",
     "create_azure_support_ticket",
     "create_aws_support_case",
@@ -857,8 +858,8 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from tofu_tools import tofu_provider_schema_probe
 
         return tofu_provider_schema_probe(args)
-    if spec.name in {"get_pull_request_diff", "get_github_actions_job_log", "create_pull_request", "direct_squash_merge_pr", "list_open_authored_prs", "post_pr_comment", "enable_pr_squash_auto_merge", "list_open_prs_not_by_me", "approve_other_authors_prs", "list_merged_undeployed_prs", "list_approved_unmerged_or_unapplied_prs"}:
-        from github_cli_tools import approve_other_authors_prs, create_pull_request, direct_squash_merge_pr, enable_pr_squash_auto_merge, get_github_actions_job_log, get_pull_request_diff, list_approved_unmerged_or_unapplied_prs, list_merged_undeployed_prs, list_open_authored_prs, list_open_prs_not_by_me, post_pr_comment
+    if spec.name in {"get_pull_request_diff", "get_github_actions_job_log", "create_pull_request", "direct_squash_merge_pr", "list_open_authored_prs", "post_pr_comment", "enable_pr_squash_auto_merge", "list_open_prs_not_by_me", "approve_other_authors_prs", "list_merged_undeployed_prs", "list_approved_unmerged_or_unapplied_prs", "request_pr_approvals"}:
+        from github_cli_tools import approve_other_authors_prs, create_pull_request, direct_squash_merge_pr, enable_pr_squash_auto_merge, get_github_actions_job_log, get_pull_request_diff, list_approved_unmerged_or_unapplied_prs, list_merged_undeployed_prs, list_open_authored_prs, list_open_prs_not_by_me, post_pr_comment, request_pr_approvals
 
         handler={"get_pull_request_diff":get_pull_request_diff,
                  "get_github_actions_job_log":get_github_actions_job_log,
@@ -870,6 +871,7 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                  "list_open_prs_not_by_me":list_open_prs_not_by_me,
                  "approve_other_authors_prs":approve_other_authors_prs,
                  "post_pr_comment":post_pr_comment,
+                 "request_pr_approvals":request_pr_approvals,
                  "enable_pr_squash_auto_merge":enable_pr_squash_auto_merge}[spec.name]
         return handler(args)
     if spec.name in {"announce_pr_approval", "slack_bot_send_message", "report_not_approved_prs_to_slack", "slack_family_auth_check", "slack_family_post", "slack_family_read", "slack_request_and_wait"}:

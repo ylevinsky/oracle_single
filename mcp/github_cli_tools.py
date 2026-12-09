@@ -42,6 +42,91 @@ def _repo(value: str) -> str:
     return value
 
 
+def request_pr_approvals(args: dict[str, Any]) -> dict[str, Any]:
+    """Post a Slack digest of open pull requests that still need approval."""
+    import datetime
+
+    raw_repos = args.get("repos")
+    if raw_repos is None:
+        raw_repos = [item.strip() for item in os.environ.get("POSTGRES_COMMON_REVIEW_REPOS", "").split(",")
+                     if item.strip()]
+    if not isinstance(raw_repos, list) or not 1 <= len(raw_repos) <= 20:
+        return {"available": False, "reason": "Provide repos or configure POSTGRES_COMMON_REVIEW_REPOS"}
+    repos = list(dict.fromkeys(_repo(str(item).strip()) for item in raw_repos))
+    limit = args.get("limit", 100)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+        raise ValueError("limit must be an integer from 1 through 1000")
+    since = None
+    logical_date = args.get("logical_date")
+    if logical_date is not None:
+        if not isinstance(logical_date, str):
+            raise ValueError("logical_date must be an ISO date")
+        try:
+            since = datetime.date.fromisoformat(logical_date)
+        except ValueError:
+            raise ValueError("logical_date must be an ISO date") from None
+    channel = str(args.get("channel") or os.environ.get("SLACK_DEFAULT_CHANNEL", "")).strip()
+    if not channel:
+        return {"available": False, "reason": "Provide channel or configure SLACK_DEFAULT_CHANNEL"}
+
+    requests = []
+    errors = []
+    for repo in repos:
+        code, output = _gh(["pr", "list", "--repo", repo, "--state", "open",
+                            "--json", "number,title,url,reviewDecision,updatedAt,reviewRequests",
+                            "--limit", str(limit)])
+        if code:
+            errors.append({"repo": repo, "reason": output[:300]})
+            continue
+        try:
+            pull_requests = json.loads(output)
+        except ValueError:
+            errors.append({"repo": repo, "reason": "GitHub returned invalid pull request JSON"})
+            continue
+        if not isinstance(pull_requests, list):
+            errors.append({"repo": repo, "reason": "GitHub returned an unexpected pull request list"})
+            continue
+        for pr in pull_requests:
+            if not isinstance(pr, dict) or str(pr.get("reviewDecision") or "").upper() == "APPROVED":
+                continue
+            updated = str(pr.get("updatedAt") or "")
+            if since:
+                try:
+                    if datetime.date.fromisoformat(updated[:10]) < since:
+                        continue
+                except ValueError:
+                    continue
+            url = str(pr.get("url") or "")
+            parsed = urlsplit(url)
+            if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+                continue
+            review_requests = pr.get("reviewRequests")
+            requests.append({"repo": repo, "number": pr.get("number"),
+                             "title": str(pr.get("title") or "")[:250], "url": url,
+                             "review_decision": pr.get("reviewDecision") or "REVIEW_REQUIRED",
+                             "review_requests": [str(item.get("login") or item.get("name") or "")
+                                                 for item in review_requests if isinstance(item, dict)]
+                             if isinstance(review_requests, list) else []})
+    requests = requests[:limit]
+    if errors and not requests:
+        return {"available": False, "requests": [], "errors": errors}
+    if not requests:
+        return {"available": not errors, "sent": False, "request_count": 0,
+                "errors": errors, "message": "No open pull requests require approval for the selected date."}
+    lines = ["Review requested for these open pull requests:"]
+    for pr in requests:
+        reviewers = ", ".join(pr["review_requests"])
+        suffix = f" (requested: {reviewers})" if reviewers else ""
+        lines.append(f"• <{pr['url']}|{pr['repo']}#{pr['number']}> — {pr['title']}{suffix}")
+    from slack_tools import slack_bot_send_message
+
+    dry_run = bool(args.get("dry_run", False))
+    slack = slack_bot_send_message({"channel": channel, "text": "\n".join(lines), "dry_run": dry_run})
+    return {"available": bool(slack.get("available", False)), "sent": bool(slack.get("sent", False)),
+            "dry_run": dry_run, "channel": channel, "request_count": len(requests),
+            "requests": requests, "errors": errors, "slack": slack}
+
+
 def delete_merged_pr_branch(args: dict[str,Any]) -> dict[str,Any]:
     repo=_repo(str(args.get("repo") or "").strip())
     number=args.get("pr_number")

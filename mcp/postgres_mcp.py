@@ -189,6 +189,7 @@ _CORE_TOOLS = {
     "sync_global_config",
     "prune_legacy_agent_legacy_symlinks",
     "set_gui_login_env",
+    "upgrade_vscode",
     "sync_profile_skills",
     "audit_global_config",
     "audit_agent_guardrails",
@@ -699,6 +700,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from windows_environment_tools import set_gui_login_env
 
         return set_gui_login_env(args)
+    if spec.name == "upgrade_vscode":
+        from vscode_tools import upgrade_vscode
+
+        return upgrade_vscode(args)
     if spec.name == "sync_profile_skills":
         from skill_tools import sync_profile_skills
 

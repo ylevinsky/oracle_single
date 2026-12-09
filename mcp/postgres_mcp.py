@@ -200,6 +200,7 @@ _CORE_TOOLS = {
     "bastion_psql_status",
     "update_environment_variables",
     "super_mcp_package",
+    "connect_hermes_expert_mcp",
     "sync_profile_skills",
     "audit_global_config",
     "audit_agent_guardrails",
@@ -745,6 +746,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from super_mcp_package_tools import super_mcp_package
 
         return super_mcp_package(args)
+    if spec.name == "connect_hermes_expert_mcp":
+        from hermes_mcp_profile_tools import connect_hermes_expert_mcp
+
+        return connect_hermes_expert_mcp(args)
     if spec.name == "sync_profile_skills":
         from skill_tools import sync_profile_skills
 

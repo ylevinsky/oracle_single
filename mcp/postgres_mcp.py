@@ -135,6 +135,9 @@ _CORE_TOOLS = {
     "request_pr_approvals",
     "run_confluence_rag_sync",
     "google_slides_get",
+    "google_slides_create",
+    "google_slides_batch_update",
+    "google_slides_fill_two_column",
     "list_azure_support_tickets",
     "create_azure_support_ticket",
     "create_aws_support_case",
@@ -931,10 +934,14 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         ingest_spec = next(item for item in catalog if item.name == "ingest_document")
         return run_confluence_rag_sync(args, _connect, _tenant(args),
                                        lambda ingest_args: _run_core(ingest_spec, ingest_args))
-    if spec.name == "google_slides_get":
-        from google_slides_tools import google_slides_get
+    if spec.name in {"google_slides_get", "google_slides_create", "google_slides_batch_update", "google_slides_fill_two_column"}:
+        from google_slides_tools import (google_slides_batch_update, google_slides_create,
+                                         google_slides_fill_two_column, google_slides_get)
 
-        return google_slides_get(args)
+        return {"google_slides_get": google_slides_get,
+                "google_slides_create": google_slides_create,
+                "google_slides_batch_update": google_slides_batch_update,
+                "google_slides_fill_two_column": google_slides_fill_two_column}[spec.name](args)
     if spec.name in {"config_service_copy_param_to_yaml", "config_service_region_details",
                      "config_service_region_param_compare", "config_service_secret_match"}:
         from config_service_tools import (config_service_copy_param_to_yaml,

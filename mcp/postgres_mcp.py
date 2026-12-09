@@ -76,6 +76,7 @@ _CORE_TOOLS = {
     "slack_desktop_post",
     "pin_db_live_primary_flags",
     "pin_db_replica_raise_flags",
+    "repair_dev_bastion_sdm_ssh",
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
     "test_valkey_auth",
@@ -825,6 +826,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
 
         return {"pin_db_live_primary_flags": pin_db_live_primary_flags,
                 "pin_db_replica_raise_flags": pin_db_replica_raise_flags}[spec.name](args)
+    if spec.name == "repair_dev_bastion_sdm_ssh":
+        from dev_bastion_sdm_tools import repair_dev_bastion_sdm_ssh
+
+        return repair_dev_bastion_sdm_ssh(args)
     if spec.name in {"list_db_entries", "list_db_info_entries", "db_entry_schema", "check_db_info_registration", "find_db_instance_references", "check_instance_consistency", "check_rds_dr_replica_overrides"}:
         from database_registry_tools import check_db_info_registration, check_instance_consistency, check_rds_dr_replica_overrides, db_entry_schema, find_db_instance_references, list_db_entries, list_db_info_entries
 

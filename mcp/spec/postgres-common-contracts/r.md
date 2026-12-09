@@ -1067,7 +1067,7 @@
 
 ## exp-resolve_graph_fact
 
-Зіставляє суб’єкт і предикат із доказами в заданих межах та розрізняє підтверджені, невідомі й суперечливі результати.
+Зіставляє суб’єкт і предикат із доказами в заданих межах та розрізняє підтверджені, невідомі й суперечливі результати. Параметр `environment` порівнюється без урахування регістру з `documents.metadata.environment`, `env` або `stage`.
 
 Пов’язані об’єкти сховища: [`public.graph_assertions`](../postgres-common-relations/public.md#graph_assertions), [`public.graph_entity_aliases`](../postgres-common-relations/public.md#graph_entity_aliases).
 

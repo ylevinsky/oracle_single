@@ -151,10 +151,9 @@ def _assertions(args: dict[str, Any], connect: Callable[[], Any], *, fact: bool)
         raise ValueError("subject/name must not be empty")
     names = _entity_names(name, tenant, connect)
     if fact:
-        if args.get("environment"):
-            raise NotImplementedError("Environment is not a graph_assertions column in the supplied relation spec")
         predicate = str(args["predicate"])
         temporal = args.get("temporal_scope")
+        environment = str(args.get("environment") or "").strip() or None
         sources = args.get("sources") or []
         limit = max(1, min(int(args.get("max_assertions", 200)), 1000))
         with connect() as connection:
@@ -167,9 +166,10 @@ def _assertions(args: dict[str, Any], connect: Callable[[], Any], *, fact: bool)
                 "JOIN public.chunks c ON c.id=a.chunk_id JOIN public.documents d ON d.id=a.document_id "
                 f"WHERE {_valid_evidence_filter()} AND a.tenant_id=%s::uuid AND a.subject=ANY(%s::text[]) "
                 "AND a.predicate=%s AND (%s IS NULL OR a.temporal_scope=%s) "
+                "AND (%s IS NULL OR lower(coalesce(d.metadata->>'environment',d.metadata->>'env',d.metadata->>'stage',''))=lower(%s)) "
                 "AND (cardinality(%s::text[])=0 OR a.source_uri=ANY(%s::text[])) "
                 "ORDER BY a.created_at DESC, a.id LIMIT %s",
-                (tenant, names, predicate, temporal, temporal, sources, sources, limit),
+                (tenant, names, predicate, temporal, temporal, environment, environment, sources, sources, limit),
                 )
                 columns = [field.name for field in cursor.description]
                 rows = [dict(zip(columns, row)) for row in cursor.fetchall()]

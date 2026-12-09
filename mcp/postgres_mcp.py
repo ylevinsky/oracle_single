@@ -140,6 +140,7 @@ _CORE_TOOLS = {
     "restart_launchd_service",
     "repack_table",
     "read_env0_deployment_output",
+    "onepassword_service_account",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -829,10 +830,11 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from gcp_support_tools import create_gcp_support_case
 
         return create_gcp_support_case(args)
-    if spec.name == "onepassword_status":
-        from onepassword_tools import onepassword_status
+    if spec.name in {"onepassword_status", "onepassword_service_account"}:
+        from onepassword_tools import onepassword_service_account, onepassword_status
 
-        return onepassword_status(args)
+        return {"onepassword_status": onepassword_status,
+                "onepassword_service_account": onepassword_service_account}[spec.name](args)
     if spec.name == "list_gcp_old_network_arch_instances":
         from gcp_sql_tools import list_gcp_old_network_arch_instances
 

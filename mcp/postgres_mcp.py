@@ -187,6 +187,7 @@ _CORE_TOOLS = {
     "remove_skill_links",
     "sync_global_skill",
     "sync_global_config",
+    "prune_legacy_agent_legacy_symlinks",
     "sync_profile_skills",
     "audit_global_config",
     "audit_agent_guardrails",
@@ -689,6 +690,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from global_config_sync import sync_global_config
 
         return sync_global_config(args)
+    if spec.name == "prune_legacy_agent_legacy_symlinks":
+        from skill_tools import prune_legacy_agent_legacy_symlinks
+
+        return prune_legacy_agent_legacy_symlinks(args)
     if spec.name == "sync_profile_skills":
         from skill_tools import sync_profile_skills
 

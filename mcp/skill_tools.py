@@ -356,3 +356,60 @@ def sync_profile_skills(args:dict[str,Any])->dict[str,Any]:
             "already_linked":sum(p["status"]=="already_linked" for p in plan),"changed":changed,"dry_run":False}
     if not summary_only: result["items"]=plan
     return result
+
+
+def prune_legacy_agent_legacy_symlinks(args:dict[str,Any])->dict[str,Any]:
+    dry_run=bool(args.get("dry_run",True))
+    confirm=bool(args.get("confirm",False))
+    try:
+        homes=_configured_homes(False)
+    except ValueError as exc:
+        return {"available":False,"changed":False,"reason":str(exc)}
+    candidates=[]
+    for home in homes:
+        root=_home_path(home)
+        if root.is_symlink() or _is_junction(root) or not root.is_dir():
+            continue
+        try:
+            entries=list(root.iterdir())
+        except OSError:
+            continue
+        for path in entries:
+            if not (path.is_symlink() or _is_junction(path)):
+                continue
+            try:
+                target=path.resolve(strict=False)
+                broken=not path.exists()
+            except OSError:
+                target=Path("")
+                broken=True
+            legacy=any(part.casefold() in {"legacy","deprecated"} for part in target.parts)
+            if broken or legacy:
+                candidates.append({"home":home,"path":str(path),"target":str(target),
+                                  "reason":"broken_link" if broken else "legacy_target",
+                                  "status":"planned"})
+    result={"available":True,"dry_run":dry_run,"confirm_required":bool(candidates) and not confirm,
+            "candidate_count":len(candidates),"actions":candidates,"changed":False}
+    if dry_run or not confirm:
+        return result
+    removed=0
+    for item in candidates:
+        path=Path(item["path"])
+        if not (path.is_symlink() or _is_junction(path)):
+            item["status"]="skipped_changed"
+            continue
+        try:
+            current_target=path.resolve(strict=False)
+            currently_broken=not path.exists()
+            currently_legacy=any(part.casefold() in {"legacy","deprecated"} for part in current_target.parts)
+            if not (currently_broken or currently_legacy):
+                item["status"]="skipped_changed"
+                continue
+            _remove_link(path)
+            item["status"]="removed"
+            removed+=1
+        except OSError as exc:
+            item["status"]="failed"
+            item["error_type"]=type(exc).__name__
+    return {**result,"dry_run":False,"confirm_required":False,
+            "changed":removed>0,"removed_count":removed}

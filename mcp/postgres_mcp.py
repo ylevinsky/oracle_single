@@ -199,6 +199,7 @@ _CORE_TOOLS = {
     "bastion_psql_cancel",
     "bastion_psql_status",
     "update_environment_variables",
+    "super_mcp_package",
     "sync_profile_skills",
     "audit_global_config",
     "audit_agent_guardrails",
@@ -740,6 +741,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from environment_sync_tools import update_environment_variables
 
         return update_environment_variables(args)
+    if spec.name == "super_mcp_package":
+        from super_mcp_package_tools import super_mcp_package
+
+        return super_mcp_package(args)
     if spec.name == "sync_profile_skills":
         from skill_tools import sync_profile_skills
 

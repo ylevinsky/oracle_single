@@ -64,6 +64,7 @@ _CORE_TOOLS = {
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
     "test_valkey_auth",
+    "bonsai_slack_last",
     "sync_tool_docs",
     "aws_knowledge_call",
     "aws_knowledge_get_regional_availability",
@@ -956,10 +957,11 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                  "request_pr_approvals":request_pr_approvals,
                  "enable_pr_squash_auto_merge":enable_pr_squash_auto_merge}[spec.name]
         return handler(args)
-    if spec.name in {"announce_pr_approval", "slack_bot_send_message", "report_not_approved_prs_to_slack", "slack_family_auth_check", "slack_family_post", "slack_family_read", "slack_request_and_wait"}:
+    if spec.name in {"announce_pr_approval", "slack_bot_send_message", "report_not_approved_prs_to_slack", "slack_family_auth_check", "slack_family_post", "slack_family_read", "slack_request_and_wait", "bonsai_slack_last"}:
         from slack_tools import (announce_pr_approval, report_not_approved_prs_to_slack,
                                  slack_bot_send_message, slack_family_auth_check,
-                                 slack_family_post, slack_family_read, slack_request_and_wait)
+                                 slack_family_post, slack_family_read, slack_request_and_wait,
+                                 bonsai_slack_last)
 
         return {"announce_pr_approval": announce_pr_approval,
                 "slack_bot_send_message": slack_bot_send_message,
@@ -967,7 +969,8 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                 "slack_family_auth_check": slack_family_auth_check,
                 "slack_family_post": slack_family_post,
                 "slack_family_read": slack_family_read,
-                "slack_request_and_wait": slack_request_and_wait}[spec.name](args)
+                "slack_request_and_wait": slack_request_and_wait,
+                "bonsai_slack_last": bonsai_slack_last}[spec.name](args)
     if spec.name == "sonar_pr_diagnostics":
         from sonar_tools import sonar_pr_diagnostics
 

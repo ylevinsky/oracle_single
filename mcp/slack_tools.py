@@ -390,3 +390,69 @@ def slack_family_read(args: dict[str, Any]) -> dict[str, Any]:
                        for item in messages[:limit] if isinstance(item, dict)]
     return {"available": True, "identity": selected[0], "channel": channel,
             "messages": result_messages, "has_more": bool(response.get("has_more"))}
+
+
+def bonsai_slack_last(args: dict[str, Any]) -> dict[str, Any]:
+    """Read a bounded latest-message sample from the configured Slack identity."""
+    channel = str(args.get("channel") or "").strip()
+    if not _CHANNEL.fullmatch(channel):
+        raise ValueError("channel must be a Slack channel ID or name")
+    team = str(args.get("team") or "").strip()
+    expect_name = str(args.get("expect_name") or "").strip()
+    limit = args.get("limit", 1)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+        raise ValueError("limit must be an integer from 1 to 100")
+    if len(team) > 128 or len(expect_name) > 256:
+        raise ValueError("team or expect_name exceeds its length limit")
+    if bool(args.get("dry_run", False)):
+        return {"available": True, "dry_run": True, "channel": channel,
+                "team": team or None, "limit": limit, "messages": []}
+    selected = _family_token("user") or _family_token("bot")
+    if selected is None:
+        return {"available": False, "channel": channel,
+                "reason": "Configure SLACK_USER_TOKEN or SLACK_BOT_TOKEN for the active Slack workspace"}
+    identity, token = selected
+    try:
+        auth = _family_api(token, "auth.test")
+        if auth.get("ok") is not True:
+            return {"available": False, "identity": identity, "channel": channel,
+                    "reason": "Slack authentication check failed"}
+        actual_team = str(auth.get("team_id") or auth.get("team") or "")
+        if team and team.casefold() not in {actual_team.casefold(), str(auth.get("team") or "").casefold()}:
+            return {"available": False, "identity": identity, "channel": channel,
+                    "reason": "Active Slack identity does not match the requested team"}
+        response = _family_api(token, "conversations.history", {"channel": channel, "limit": limit})
+    except RuntimeError as exc:
+        return {"available": False, "identity": identity, "channel": channel, "reason": str(exc)}
+    if response.get("ok") is not True or not isinstance(response.get("messages"), list):
+        error = response.get("error")
+        safe_error = str(error)[:80] if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,80}", error) else "unknown_error"
+        return {"available": False, "identity": identity, "channel": channel,
+                "reason": f"Slack history request failed ({safe_error})"}
+    messages = []
+    sender_cache: dict[str, str | None] = {}
+    for item in response["messages"][:limit]:
+        if not isinstance(item, dict):
+            continue
+        user_id = str(item.get("user") or "")
+        sender = None
+        if user_id and user_id not in sender_cache and len(sender_cache) < 20:
+            try:
+                profile = _family_api(token, "users.info", {"user": user_id})
+            except RuntimeError:
+                profile = {}
+            user = profile.get("user") if isinstance(profile, dict) else None
+            profile_data = user.get("profile") if isinstance(user, dict) else None
+            sender = ((profile_data or {}).get("display_name") or (profile_data or {}).get("real_name")
+                      or (user or {}).get("real_name") or (user or {}).get("name")) if isinstance(user, dict) else None
+            sender_cache[user_id] = str(sender) if sender else None
+        elif user_id:
+            sender = sender_cache.get(user_id)
+        text_value = str(item.get("text") or "")[:4000]
+        messages.append({"timestamp": item.get("ts"), "user_id": user_id or None,
+                         "sender": sender, "text": text_value})
+    latest_sender = messages[0].get("sender") if messages else None
+    return {"available": True, "identity": identity, "team": actual_team or None,
+            "channel": channel, "messages": messages,
+            "expected_name_matches": (not expect_name or str(latest_sender or "").casefold() == expect_name.casefold()),
+            "has_more": bool(response.get("has_more"))}

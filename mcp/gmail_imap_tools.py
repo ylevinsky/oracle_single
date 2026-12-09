@@ -5,12 +5,71 @@ import imaplib
 import json
 import os
 import re
+from html.parser import HTMLParser
 from email import policy
+from email.errors import MessageError
 from email.parser import BytesParser
 from typing import Any
 
 
 _ACCOUNT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}\Z")
+
+
+class _PlainText(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.hidden = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.casefold() in {"script", "style", "head"}:
+            self.hidden += 1
+        elif not self.hidden and tag.casefold() in {"br", "p", "div", "li", "tr"}:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.casefold() in {"script", "style", "head"} and self.hidden:
+            self.hidden -= 1
+        elif not self.hidden and tag.casefold() in {"p", "div", "li", "tr"}:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self.hidden:
+            self.parts.append(data)
+
+
+def _message_body(message: email.message.EmailMessage) -> tuple[str, str | None]:
+    plain_parts: list[str] = []
+    html_parts: list[str] = []
+    parts = message.walk() if message.is_multipart() else [message]
+    for part in parts:
+        if part.is_multipart() or part.get_content_disposition() == "attachment":
+            continue
+        content_type = part.get_content_type().casefold()
+        if content_type not in {"text/plain", "text/html"}:
+            continue
+        try:
+            content = part.get_content()
+        except (LookupError, UnicodeError, MessageError):
+            payload = part.get_payload(decode=True) or b""
+            charset = part.get_content_charset() or "utf-8"
+            try:
+                content = payload.decode(charset, errors="replace")
+            except LookupError:
+                content = payload.decode("utf-8", errors="replace")
+        if not isinstance(content, str):
+            continue
+        if content_type == "text/plain":
+            plain_parts.append(content)
+        else:
+            html_parts.append(content)
+    if plain_parts:
+        return "\n\n".join(plain_parts), None
+    if html_parts:
+        parser = _PlainText()
+        parser.feed("\n".join(html_parts))
+        return "".join(parser.parts), "html_converted"
+    return "", None
 
 
 def _credentials(account: str) -> tuple[str, str] | None:
@@ -134,6 +193,71 @@ def gmail_imap_search(args: dict[str, Any]) -> dict[str, Any]:
                 "reason": "Gmail IMAP authentication or request failed; response details suppressed"}
     except (OSError, TimeoutError, ValueError):
         return {"available": False, "account": account,
+                "reason": "Gmail IMAP connection or response failed"}
+    finally:
+        if client is not None:
+            try:
+                client.logout()
+            except (imaplib.IMAP4.error, OSError):
+                pass
+
+
+def gmail_imap_read(args: dict[str, Any]) -> dict[str, Any]:
+    account = str(args.get("account") or "default").strip()
+    uid = str(args.get("uid") or "").strip()
+    mailbox = str(args.get("mailbox") or "INBOX").strip()
+    if not _ACCOUNT.fullmatch(account):
+        raise ValueError("account contains unsupported characters")
+    if not re.fullmatch(r"[0-9]{1,20}", uid):
+        raise ValueError("uid must contain 1 to 20 decimal digits")
+    if not mailbox or len(mailbox) > 256 or any(ch in mailbox for ch in ("\x00", "\r", "\n")):
+        raise ValueError("mailbox must contain 1 to 256 characters and no control line breaks")
+    credentials = _credentials(account)
+    if credentials is None:
+        return {"available": False, "account": account,
+                "reason": "Configure this account with GMAIL_IMAP_ACCOUNTS_JSON or GMAIL_IMAP_USER and GMAIL_IMAP_APP_PASSWORD"}
+    client: imaplib.IMAP4_SSL | None = None
+    try:
+        client = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=25)
+        client.login(*credentials)
+        status, _ = client.select(mailbox, readonly=True)
+        if status != "OK":
+            return {"available": False, "account": account, "uid": uid,
+                    "reason": "Gmail could not select the requested mailbox"}
+        status, fetched = client.uid("FETCH", uid, "(BODY.PEEK[]<0.262144>)")
+        if status != "OK" or not fetched:
+            return {"available": False, "account": account, "uid": uid,
+                    "reason": "Gmail could not read the requested message"}
+        raw = next((item[1] for item in fetched
+                    if isinstance(item, tuple) and len(item) > 1 and isinstance(item[1], bytes)), b"")
+        if not raw:
+            return {"available": False, "account": account, "uid": uid,
+                    "reason": "Gmail returned no message content"}
+        truncated = len(raw) >= 262144
+        try:
+            message = BytesParser(policy=policy.default).parsebytes(raw, headersonly=False)
+        except (ValueError, MessageError):
+            return {"available": False, "account": account, "uid": uid,
+                    "reason": "Gmail returned invalid message content"}
+        body, conversion = _message_body(message)
+        body = re.sub(r"\r\n?", "\n", body)
+        body_truncated = len(body) > 20000
+        result = {"available": True, "account": account, "mailbox": mailbox, "uid": uid,
+                  "from": str(message.get("From") or "")[:1000],
+                  "to": str(message.get("To") or "")[:1000],
+                  "cc": str(message.get("Cc") or "")[:1000],
+                  "subject": str(message.get("Subject") or "")[:1000],
+                  "date": str(message.get("Date") or "")[:256],
+                  "message_id": str(message.get("Message-ID") or "")[:512],
+                  "body": body[:20000], "truncated": truncated or body_truncated}
+        if conversion:
+            result["body_conversion"] = conversion
+        return result
+    except imaplib.IMAP4.error:
+        return {"available": False, "account": account, "uid": uid,
+                "reason": "Gmail IMAP authentication or request failed; response details suppressed"}
+    except (OSError, TimeoutError, ValueError):
+        return {"available": False, "account": account, "uid": uid,
                 "reason": "Gmail IMAP connection or response failed"}
     finally:
         if client is not None:

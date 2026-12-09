@@ -352,6 +352,69 @@ def list_open_authored_prs(args: dict[str, Any]) -> dict[str, Any]:
             "errors": failures, "truncated": len(results) >= limit or len(selected) > 100}
 
 
+def list_merged_undeployed_prs(args: dict[str, Any]) -> dict[str, Any]:
+    """List recent merged PRs whose merge commits are absent from a deployed ref."""
+    from datetime import date, timedelta
+
+    repo = _repo(str(args.get("repo") or "").strip())
+    deployed_ref = str(args.get("deployed_ref") or "").strip()
+    if not _BRANCH.fullmatch(deployed_ref):
+        raise ValueError("deployed_ref must be a branch, tag, or commit reference")
+    try:
+        days = int(args.get("days", 14))
+        limit = int(args.get("limit", 100))
+    except (TypeError, ValueError):
+        raise ValueError("days and limit must be integers") from None
+    if isinstance(args.get("days", 14), bool) or not 1 <= days <= 3650:
+        raise ValueError("days must be between 1 and 3650")
+    if isinstance(args.get("limit", 100), bool) or not 1 <= limit <= 500:
+        raise ValueError("limit must be between 1 and 500")
+    if repo.count("/") != 1:
+        raise ValueError("repo must be OWNER/REPO for deployed-ref comparison")
+
+    cutoff = (date.today() - timedelta(days=days)).isoformat()
+    fields = "number,title,url,mergedAt,baseRefName,headRefName,mergeCommit"
+    code, output = _gh(["pr", "list", "--repo", repo, "--state", "merged",
+                        "--search", f"merged:>={cutoff}", "--limit", str(limit), "--json", fields])
+    if code:
+        return {"available": False, "repo": repo, "deployed_ref": deployed_ref,
+                "exit_code": code, "reason": output}
+    try:
+        pulls = json.loads(output)
+        if not isinstance(pulls, list):
+            raise ValueError
+    except (ValueError, TypeError):
+        return {"available": False, "repo": repo, "deployed_ref": deployed_ref,
+                "reason": "GitHub CLI returned invalid pull request JSON"}
+
+    undeployed = []
+    failures = []
+    for pull in pulls:
+        merge_commit = pull.get("mergeCommit") or {}
+        oid = str(merge_commit.get("oid") or "")
+        if not re.fullmatch(r"[0-9a-fA-F]{40,64}", oid):
+            failures.append({"number": pull.get("number"), "reason": "merge commit is missing or invalid"})
+            continue
+        compare_path = f"repos/{repo}/compare/{oid}...{deployed_ref}"
+        compare_code, compare_output = _gh(["api", compare_path, "--jq", ".status"])
+        if compare_code:
+            failures.append({"number": pull.get("number"), "merge_commit": oid, "reason": compare_output})
+            continue
+        status = compare_output.strip().lower()
+        if status not in {"ahead", "identical", "behind", "diverged"}:
+            failures.append({"number": pull.get("number"), "merge_commit": oid,
+                             "reason": "GitHub returned an unknown deployed-ref comparison"})
+            continue
+        if status in {"behind", "diverged"}:
+            undeployed.append({"number": pull.get("number"), "title": pull.get("title"),
+                               "url": pull.get("url"), "merged_at": pull.get("mergedAt"),
+                               "base_ref": pull.get("baseRefName"), "head_ref": pull.get("headRefName"),
+                               "merge_commit": oid, "deployed_ref_status": status})
+    return {"available": True, "repo": repo, "deployed_ref": deployed_ref,
+            "since": cutoff, "scanned": len(pulls), "undeployed_count": len(undeployed),
+            "undeployed": undeployed, "failures": failures}
+
+
 def post_pr_comment(args: dict[str, Any]) -> dict[str, Any]:
     repo = _repo(str(args["repo"]).strip())
     pull_number = int(args["pull_number"])

@@ -195,6 +195,9 @@ _CORE_TOOLS = {
     "analyze_parallel_remote_status",
     "cursor_plugin_toggle",
     "start_jump_db",
+    "bastion_psql",
+    "bastion_psql_cancel",
+    "bastion_psql_status",
     "sync_profile_skills",
     "audit_global_config",
     "audit_agent_guardrails",
@@ -726,6 +729,12 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from start_jump_db_tools import start_jump_db
 
         return start_jump_db(args)
+    if spec.name in {"bastion_psql", "bastion_psql_cancel", "bastion_psql_status"}:
+        from bastion_psql_tools import bastion_psql, bastion_psql_cancel, bastion_psql_status
+
+        return {"bastion_psql": bastion_psql,
+                "bastion_psql_cancel": bastion_psql_cancel,
+                "bastion_psql_status": bastion_psql_status}[spec.name](args)
     if spec.name == "sync_profile_skills":
         from skill_tools import sync_profile_skills
 

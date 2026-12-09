@@ -152,6 +152,8 @@ _CORE_TOOLS = {
     "gmail_imap_prune_all_domains",
     "gmail_imap_unsubscribe",
     "gmail_imap_unsubscribe_batch",
+    "gmail_imap_setup_terminal",
+    "gmail_create_app_passwords",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -846,13 +848,14 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
 
         return {"onepassword_status": onepassword_status,
                 "onepassword_service_account": onepassword_service_account}[spec.name](args)
-    if spec.name in {"gmail_imap_search", "gmail_imap_accounts", "gmail_imap_read", "gmail_imap_delete_marketing", "gmail_imap_delete_old_mail", "gmail_imap_empty_spam", "gmail_imap_prune_sender", "gmail_imap_restore_to_label", "gmail_imap_prune_all_domains", "gmail_imap_unsubscribe", "gmail_imap_unsubscribe_batch"}:
+    if spec.name in {"gmail_imap_search", "gmail_imap_accounts", "gmail_imap_read", "gmail_imap_delete_marketing", "gmail_imap_delete_old_mail", "gmail_imap_empty_spam", "gmail_imap_prune_sender", "gmail_imap_restore_to_label", "gmail_imap_prune_all_domains", "gmail_imap_unsubscribe", "gmail_imap_unsubscribe_batch", "gmail_imap_setup_terminal", "gmail_create_app_passwords"}:
         from gmail_imap_tools import (gmail_imap_accounts, gmail_imap_delete_marketing,
                                       gmail_imap_delete_old_mail, gmail_imap_empty_spam,
                                       gmail_imap_prune_sender, gmail_imap_restore_to_label,
                                       gmail_imap_prune_all_domains,
                                       gmail_imap_read, gmail_imap_search, gmail_imap_unsubscribe,
-                                      gmail_imap_unsubscribe_batch)
+                                      gmail_imap_unsubscribe_batch, gmail_imap_setup_terminal,
+                                      gmail_create_app_passwords)
 
         return {"gmail_imap_search": gmail_imap_search,
                 "gmail_imap_accounts": gmail_imap_accounts,
@@ -864,7 +867,9 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                 "gmail_imap_restore_to_label": gmail_imap_restore_to_label,
                 "gmail_imap_prune_all_domains": gmail_imap_prune_all_domains,
                 "gmail_imap_unsubscribe": gmail_imap_unsubscribe,
-                "gmail_imap_unsubscribe_batch": gmail_imap_unsubscribe_batch}[spec.name](args)
+                "gmail_imap_unsubscribe_batch": gmail_imap_unsubscribe_batch,
+                "gmail_imap_setup_terminal": gmail_imap_setup_terminal,
+                "gmail_create_app_passwords": gmail_create_app_passwords}[spec.name](args)
     if spec.name == "list_gcp_old_network_arch_instances":
         from gcp_sql_tools import list_gcp_old_network_arch_instances
 

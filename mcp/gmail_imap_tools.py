@@ -10,6 +10,8 @@ import re
 import socket
 import ssl
 import smtplib
+import subprocess
+import webbrowser
 from html.parser import HTMLParser
 from datetime import date, timedelta
 from email import policy
@@ -980,3 +982,73 @@ def gmail_imap_unsubscribe_batch(args: dict[str, Any]) -> dict[str, Any]:
                 client.logout()
             except (imaplib.IMAP4.error, OSError):
                 pass
+
+
+def gmail_imap_setup_terminal(args: dict[str, Any]) -> dict[str, Any]:
+    raw_accounts = args.get("accounts", [])
+    if not isinstance(raw_accounts, list) or len(raw_accounts) > 20:
+        raise ValueError("accounts must be a list of at most 20 account names")
+    accounts: list[str] = []
+    for item in raw_accounts:
+        if not isinstance(item, str) or not _ACCOUNT.fullmatch(item.strip()):
+            raise ValueError("accounts may contain only safe account names")
+        account = item.strip()
+        if account not in accounts:
+            accounts.append(account)
+    confirm = bool(args.get("confirm", False))
+    variables = []
+    for account in accounts or ["default"]:
+        slug = re.sub(r"[^A-Za-z0-9]", "_", account).upper()
+        prefix = "GMAIL_IMAP" if account.casefold() == "default" else f"GMAIL_IMAP_{slug}"
+        variables.extend([f"{prefix}_USER", f"{prefix}_APP_PASSWORD"])
+    if not confirm:
+        return {"available": True, "accounts": accounts or ["default"],
+                "environment_variables": variables, "changed": False,
+                "message": "Preview only; set confirm=true to open a PowerShell setup window. The window will not collect or store passwords."}
+    if os.name != "nt":
+        return {"available": False, "accounts": accounts or ["default"], "changed": False,
+                "reason": "Interactive Gmail setup terminal is supported only on Windows"}
+    lines = [
+        "Write-Host 'Gmail IMAP setup' -ForegroundColor Cyan",
+        "Write-Host 'Create a Google app password in your Google Account security settings.'",
+        "Write-Host 'Enter it only in your own PowerShell session; this tool will not collect it.'",
+        "Write-Host 'Set user-scope variables with [Environment]::SetEnvironmentVariable(name, value, User), then restart the MCP server.'",
+        "Write-Host 'Required variables:'",
+    ]
+    lines.extend(f"Write-Host '{name}'" for name in variables)
+    lines.extend(["Write-Host 'Close this window after setup.'", "Read-Host 'Press Enter to close'"])
+    command = "; ".join(lines)
+    try:
+        subprocess.Popen(["powershell.exe", "-NoProfile", "-NoExit", "-Command", command],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, close_fds=True,
+                         creationflags=subprocess.CREATE_NEW_CONSOLE)
+    except (OSError, subprocess.SubprocessError):
+        return {"available": False, "accounts": accounts or ["default"], "changed": False,
+                "reason": "Could not open the Gmail setup PowerShell window"}
+    return {"available": True, "accounts": accounts or ["default"],
+            "environment_variables": variables, "changed": True,
+            "message": "Opened the Gmail setup window; enter credentials only in your own PowerShell session."}
+
+
+def gmail_create_app_passwords(args: dict[str, Any]) -> dict[str, Any]:
+    raw_accounts = args.get("accounts", [])
+    if not isinstance(raw_accounts, list) or len(raw_accounts) > 10:
+        raise ValueError("accounts must be a list of at most 10 email addresses")
+    accounts: list[str] = []
+    for item in raw_accounts:
+        if not isinstance(item, str) or len(item.strip()) > 254 or not re.fullmatch(r"[^\s<>@]+@[^\s<>@]+", item.strip()):
+            raise ValueError("accounts must contain valid email addresses")
+        address = item.strip()
+        if address not in accounts:
+            accounts.append(address)
+    if not bool(args.get("confirm", False)):
+        return {"available": True, "accounts": accounts, "changed": False,
+                "message": "Preview only; set confirm=true to open Google's App Password settings page. Google requires the account owner to create each password manually."}
+    try:
+        opened = webbrowser.open("https://myaccount.google.com/apppasswords", new=2)
+    except Exception:
+        opened = False
+    return {"available": bool(opened), "accounts": accounts, "changed": False,
+            "opened": bool(opened), "url": "https://myaccount.google.com/apppasswords",
+            "message": "Complete app-password creation in the browser, then store it in your local environment. This tool does not create, read, or store passwords." if opened else "Could not open the Google App Password settings page"}

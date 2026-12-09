@@ -356,3 +356,68 @@ def google_drive_upload(args: dict[str, Any]) -> dict[str, Any]:
     return {"available": True, "uploaded": True, "file_id": result.get("id"),
             "name": result.get("name"), "mime_type": result.get("mimeType"),
             "web_view_link": result.get("webViewLink"), "size_bytes": len(content)}
+
+
+def google_drive_comment_write(args: dict[str, Any]) -> dict[str, Any]:
+    file_id = args.get("file_id")
+    action = str(args.get("action") or "").casefold()
+    if not isinstance(file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", file_id):
+        raise ValueError("file_id must be a Google Drive file ID")
+    if action not in {"create", "reply", "resolve", "reopen", "update_comment", "update_reply"}:
+        raise ValueError("unsupported Google Drive comment action")
+    comment_id = args.get("comment_id")
+    reply_id = args.get("reply_id")
+    if action != "create" and (not isinstance(comment_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", comment_id)):
+        raise ValueError("comment_id is required for this action")
+    if action == "update_reply" and (not isinstance(reply_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", reply_id)):
+        raise ValueError("reply_id is required for update_reply")
+    content = args.get("content")
+    if action in {"create", "reply", "update_comment", "update_reply"}:
+        if not isinstance(content, str) or not content.strip() or len(content) > 20000:
+            raise ValueError("content must contain 1 to 20000 characters for this action")
+    anchor = args.get("anchor")
+    if anchor is not None and (not isinstance(anchor, str) or len(anchor) > 10000):
+        raise ValueError("anchor must be a string no longer than 10000 characters")
+    if not args.get("confirm", False):
+        return {"available": True, "changed": False, "action": action,
+                "file_id": file_id, "comment_id": comment_id, "reply_id": reply_id,
+                "confirm_required": True,
+                "preview": {"content_length": len(content) if isinstance(content, str) else 0,
+                            "anchored": bool(anchor)},
+                "message": "Set confirm=true to write the Google Drive comment."}
+    token = _token()
+    if not token:
+        return {"available": False, "changed": False, "action": action,
+                "reason": "Set GOOGLE_OAUTH_ACCESS_TOKEN to write Google Drive comments"}
+    if action == "create":
+        endpoint = "/files/" + quote(file_id, safe="") + "/comments"
+        method = "POST"
+        payload = {"content": content}
+        if anchor:
+            payload["anchor"] = anchor
+    elif action == "reply":
+        endpoint = "/files/" + quote(file_id, safe="") + "/comments/" + quote(comment_id, safe="") + "/replies"
+        method = "POST"
+        payload = {"content": content}
+    elif action in {"resolve", "reopen"}:
+        endpoint = "/files/" + quote(file_id, safe="") + "/comments/" + quote(comment_id, safe="")
+        method = "PATCH"
+        payload = {"resolved": action == "resolve"}
+    elif action == "update_comment":
+        endpoint = "/files/" + quote(file_id, safe="") + "/comments/" + quote(comment_id, safe="")
+        method = "PATCH"
+        payload = {"content": content}
+    else:
+        endpoint = ("/files/" + quote(file_id, safe="") + "/comments/" + quote(comment_id, safe="")
+                    + "/replies/" + quote(reply_id, safe=""))
+        method = "PATCH"
+        payload = {"content": content}
+    result, error, status = _write_json(token, method, endpoint, payload,
+                                        {"fields": "id,content,resolved,createdTime,modifiedTime"})
+    if error:
+        return {"available": False, "changed": False, "action": action,
+                "file_id": file_id, "status_code": status, "reason": error}
+    return {"available": True, "changed": True, "action": action,
+            "file_id": file_id, "comment": {key: result.get(key) for key in
+                                             ("id", "content", "resolved", "createdTime", "modifiedTime")
+                                             if key in result}}

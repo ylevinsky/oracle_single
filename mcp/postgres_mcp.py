@@ -141,6 +141,7 @@ _CORE_TOOLS = {
     "link_azure_support_case_to_jira",
     "open_slack_cli_login_terminal",
     "slack_cli_login",
+    "llm_gateway_models",
     "list_merged_undeployed_prs",
     "list_approved_unmerged_or_unapplied_prs",
     "open_gcloud_login_terminal",
@@ -1008,6 +1009,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from slack_cli_login_tools import slack_cli_login
 
         return slack_cli_login(args)
+    if spec.name == "llm_gateway_models":
+        from llm_gateway_tools import llm_gateway_models
+
+        return llm_gateway_models(args)
     if spec.name == "open_gcloud_login_terminal":
         from gcloud_terminal_tools import open_gcloud_login_terminal
 

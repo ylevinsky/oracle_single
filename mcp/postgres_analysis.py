@@ -801,15 +801,47 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
         schema = args.get("schema", "public")
         statement_limit = max(1, min(int(args.get("statement_limit", 100)), 1000))
         recommendation_limit = max(0, min(int(args.get("recommendation_limit", 15)), 1000))
+        range_days = max(1, int(args.get("range_days", 30)))
         min_bytes = max(0, int(args.get("min_table_bytes", 104857600)))
         index_use = run_postgres_tool("analyze_index_usage", {"schema": schema, "showUnused": True, "showDuplicates": True}, connect)
         query_candidates = _find_seq_scan_queries({"limit": min(statement_limit, 100), "candidates": min(statement_limit, 300), "min_calls": 0, "schema": schema, "explain_queries": True}, connect)
         suggestions = run("recommend_index_types", {"schema": schema, "min_table_bytes": min_bytes}, connect)
-        suggestions["recommendations"] = suggestions.get("recommendations", [])[:recommendation_limit]
+        known_indexes = [str(value).strip().casefold() for value in args.get("known_new_indexes", []) if str(value).strip()]
+        recommendations = suggestions.get("recommendations", [])
+        suggestions["known_indexes_excluded"] = sum(
+            any(known in str(item.get("ddl", "")).casefold() for known in known_indexes)
+            for item in recommendations
+        )
+        suggestions["recommendations"] = [
+            item for item in recommendations
+            if not any(known in str(item.get("ddl", "")).casefold() for known in known_indexes)
+        ][:recommendation_limit]
+        simulations = []
+        dta_available: bool | None = None
+        dta_deadline = time.monotonic() + 30
+        for item in query_candidates.get("sequential_scan_queries", [])[:recommendation_limit]:
+            remaining = dta_deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            definitions = _candidate_indexes_from_scans(item.get("sequential_scans", []), connect, limit=5)
+            if not definitions:
+                continue
+            try:
+                simulation = _simulate_index_candidates(
+                    item["query"], definitions, connect, 0.0, len(definitions), max(1, int(remaining))
+                )
+            except RuntimeError as exc:
+                if "HypoPG is not installed" not in str(exc):
+                    raise
+                dta_available = False
+                break
+            dta_available = True
+            simulations.append({"queryid": item.get("queryid"), "query": item["query"], **simulation})
         return {"schema": schema, "index_usage": index_use, "sequential_scan_queries": query_candidates,
+                "hypopg_simulations": simulations, "hypopg_available": dta_available,
                 "recommendations": suggestions, "known_new_indexes": args.get("known_new_indexes", []),
-                "range_days": args.get("range_days", 30), "target": args.get("target"),
-                "note": "Current catalog statistics are reported; historical deltas and HypoPG benefit estimates are unavailable."}
+                "range_days": range_days, "target": args.get("target"),
+                "note": "Catalog statistics are cumulative; pg_stat_statements has no per-query timestamps for a true historical range. HypoPG candidates are session-local and no index DDL is persisted."}
 
     if name == "diagnose_database_performance":
         return _database_performance_report(args, connect)

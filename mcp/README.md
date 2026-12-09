@@ -289,7 +289,10 @@ Search calls can opt into an in-process BM25 reranking pass with `apply_reranker
 installed in the selected database. `index_recommendations` can compare supplied
 candidate indexes against a query plan and apply a minimum improvement threshold;
 query and workload index analysis derive bounded candidates from sequential-scan
-filters and simulate them when HypoPG is available.
+filters and simulate them when HypoPG is available. `index_tuning_report` also
+adds bounded workload simulations and filters proposed DDL using
+`known_new_indexes`; its `range_days` field is reported with the limitation that
+`pg_stat_statements` has no per-query timestamps.
 Hypothetical indexes are reset after planning and are never persisted as database
 objects.
 `check_instance_consistency` compares peer records from explicitly configured

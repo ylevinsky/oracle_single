@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import os
 import shutil
 import subprocess
 import time
+import re
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +98,47 @@ def _copy_constraint(target: dict[str, Any], key: tuple[str, str, str], definiti
                 sql.Identifier(key[0]), sql.Identifier(key[1]), sql.Identifier(key[2])) + sql.SQL(definition))
     finally:
         connection.close()
+
+
+def _table_shape(record: dict[str, Any], schema: str, table: str) -> tuple[list[tuple[str, str]], int] | None:
+    connection = psycopg2.connect(
+        host=record["host"], port=int(record["port"]), dbname=record["database"],
+        user=record["username"], password=record["password"],
+        sslmode=record.get("sslmode", "prefer"), connect_timeout=10,
+        options="-c default_transaction_read_only=on -c statement_timeout=30000",
+    )
+    try:
+        with connection, connection.cursor() as cursor:
+            cursor.execute("SET TRANSACTION READ ONLY")
+            cursor.execute("SELECT a.attname,format_type(a.atttypid,a.atttypmod) "
+                           "FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid "
+                           "JOIN pg_namespace n ON n.oid=c.relnamespace "
+                           "WHERE n.nspname=%s AND c.relname=%s AND c.relkind IN ('r','p') "
+                           "AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum", (schema, table))
+            columns = [(str(row[0]), str(row[1])) for row in cursor.fetchall()]
+            if not columns:
+                return None
+            cursor.execute(sql.SQL("SELECT count(*) FROM {}.{}").format(
+                sql.Identifier(schema), sql.Identifier(table)))
+            return columns, int(cursor.fetchone()[0])
+    finally:
+        connection.close()
+
+
+class _LimitedWriter:
+    def __init__(self, stream: Any, limit: int) -> None:
+        self.stream = stream
+        self.limit = limit
+        self.count = 0
+
+    def write(self, data: bytes) -> int:
+        self.count += len(data)
+        if self.count > self.limit:
+            raise ValueError("table transfer exceeded the 1 GiB per-table safety limit")
+        return self.stream.write(data)
+
+    def flush(self) -> None:
+        self.stream.flush()
 
 
 def _registry() -> dict[str, dict[str, Any]]:
@@ -433,3 +476,103 @@ def copy_designated_db_constraints(args: dict[str, Any]) -> dict[str, Any]:
     return {"available": not failures, "connected": True, "dry_run": False,
             "created_count": len(created), "created": created[:200],
             "failures": failures[:200], "plan": plan}
+
+
+def copy_designated_db_table_data(args: dict[str, Any]) -> dict[str, Any]:
+    dbname = str(args.get("dbname") or "").strip()
+    schema = str(args.get("schema") or "public").strip()
+    resource = str(args.get("resource") or "").strip()
+    tables = args.get("tables")
+    port = args.get("expected_port")
+    timeout = args.get("timeout_seconds", 600)
+    if not dbname or len(dbname) > 128 or not resource:
+        raise ValueError("dbname and resource must be provided")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]{0,62}", schema):
+        raise ValueError("schema must be a simple PostgreSQL identifier")
+    if not isinstance(tables, list) or not 1 <= len(tables) <= 100:
+        raise ValueError("tables must contain between 1 and 100 table names")
+    if any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]{0,62}", name)
+           for name in tables) or len(set(tables)) != len(tables):
+        raise ValueError("tables must contain unique simple PostgreSQL identifiers")
+    if port is not None and (isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535):
+        raise ValueError("expected_port must be an integer from 1 through 65535")
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 86400:
+        raise ValueError("timeout_seconds must be an integer from 1 through 86400")
+    pair = _selected_pair(args)
+    if pair is None:
+        return {"available": False, "reason": "Source or target saved connection could not be resolved"}
+    source, target, source_name, target_name = pair
+    if str(target.get("database")) != dbname or (port is not None and int(target.get("port")) != port):
+        raise ValueError("dbname or expected_port does not match the saved target connection")
+    plan_base = {"source_connection": source_name, "source_database": str(source["database"]),
+                 "target_connection": target_name, "target_database": dbname,
+                 "target_host": str(target["host"]), "target_port": int(target["port"]),
+                 "schema": schema, "tables": tables, "timeout_seconds": timeout}
+    if not bool(args.get("connect", True)):
+        return {"available": True, "connected": False, "plan": plan_base}
+    shapes = {}
+    errors = []
+    for table in tables:
+        try:
+            source_shape = _table_shape(source, schema, table)
+            target_shape = _table_shape(target, schema, table)
+            if source_shape is None or target_shape is None:
+                errors.append({"table": table, "reason": "table_missing"})
+                continue
+            if source_shape[0] != target_shape[0]:
+                errors.append({"table": table, "reason": "column_layout_mismatch"})
+                continue
+            shapes[table] = {"columns": [name for name, _ in source_shape[0]],
+                             "source_rows": source_shape[1], "target_rows": target_shape[1]}
+        except Exception as exc:
+            errors.append({"table": table, "reason": type(exc).__name__})
+    plan = {**plan_base, "table_plan": shapes, "errors": errors}
+    if errors or len(shapes) != len(tables):
+        return {"available": False, "connected": True, "plan": plan}
+    if bool(args.get("dry_run", True)) or not bool(args.get("confirm", False)):
+        return {"available": True, "connected": True, "dry_run": True,
+                "confirm_required": not bool(args.get("confirm", False)), "plan": plan}
+
+    started = time.monotonic()
+    copied = []
+    failures = []
+    for table in tables:
+        if time.monotonic() - started >= timeout:
+            failures.append({"table": table, "reason": "overall_timeout"})
+            break
+        columns = shapes[table]["columns"]
+        column_sql = sql.SQL(",").join(map(sql.Identifier, columns))
+        select_sql = sql.SQL("COPY (SELECT {} FROM {}.{}) TO STDOUT WITH (FORMAT CSV)").format(
+            column_sql, sql.Identifier(schema), sql.Identifier(table))
+        copy_sql = sql.SQL("COPY {}.{} ({}) FROM STDIN WITH (FORMAT CSV)").format(
+            sql.Identifier(schema), sql.Identifier(table), column_sql)
+        try:
+            with tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024, mode="w+b") as stream:
+                source_connection = psycopg2.connect(
+                    host=source["host"], port=int(source["port"]), dbname=source["database"],
+                    user=source["username"], password=source["password"],
+                    sslmode=source.get("sslmode", "prefer"), connect_timeout=10,
+                    options=f"-c default_transaction_read_only=on -c statement_timeout={timeout * 1000}")
+                try:
+                    with source_connection, source_connection.cursor() as cursor:
+                        cursor.execute("SET TRANSACTION READ ONLY")
+                        cursor.copy_expert(select_sql.as_string(cursor), _LimitedWriter(stream, 1024 * 1024 * 1024))
+                finally:
+                    source_connection.close()
+                stream.seek(0)
+                target_connection = psycopg2.connect(
+                    host=target["host"], port=int(target["port"]), dbname=target["database"],
+                    user=target["username"], password=target["password"],
+                    sslmode=target.get("sslmode", "prefer"), connect_timeout=10,
+                    options=f"-c statement_timeout={timeout * 1000}")
+                try:
+                    with target_connection, target_connection.cursor() as cursor:
+                        cursor.copy_expert(copy_sql.as_string(cursor), stream)
+                finally:
+                    target_connection.close()
+            copied.append({"table": table, "rows": shapes[table]["source_rows"]})
+        except Exception as exc:
+            failures.append({"table": table, "reason": type(exc).__name__})
+    return {"available": not failures, "connected": True, "dry_run": False,
+            "copied": copied, "copied_count": len(copied), "failures": failures,
+            "plan": plan}

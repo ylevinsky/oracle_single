@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Four hundred nine contracts dispatch
+arguments against the source JSON Schemas. Four hundred ten contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -354,3 +354,5 @@ Designated PostgreSQL role copying is preview-first, requires confirmation to ru
 Designated PostgreSQL index copying previews missing definitions and requires confirmation; target index creation can use a bounded worker pool.
 
 Designated PostgreSQL constraint copying previews missing and conflicting definitions; missing constraints require confirmation and can use bounded workers.
+
+Designated database table data copies can be previewed by selected table and row count, compare source/target column layouts, and require confirmation before transfer with a 1 GiB per-table bound.

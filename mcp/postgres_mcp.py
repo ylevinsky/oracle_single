@@ -318,6 +318,7 @@ _POSTGRES_TOOLS = {
     "diff_designated_db_catalog",
     "copy_designated_db_roles",
     "copy_designated_db_indexes",
+    "copy_designated_db_constraints",
     "execute_sql",
     "explain_query",
     "execute_explain",

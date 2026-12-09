@@ -62,6 +62,42 @@ def _copy_index(target: dict[str, Any], statement: str) -> None:
         connection.close()
 
 
+def _constraint_rows(record: dict[str, Any]) -> dict[tuple[str, str, str], str]:
+    connection = psycopg2.connect(
+        host=record["host"], port=int(record["port"]), dbname=record["database"],
+        user=record["username"], password=record["password"],
+        sslmode=record.get("sslmode", "prefer"), connect_timeout=10,
+        options="-c default_transaction_read_only=on -c statement_timeout=15000",
+    )
+    try:
+        with connection, connection.cursor() as cursor:
+            cursor.execute("SET TRANSACTION READ ONLY")
+            cursor.execute("SELECT n.nspname,c.relname,con.conname,pg_get_constraintdef(con.oid) "
+                           "FROM pg_constraint con JOIN pg_class c ON c.oid=con.conrelid "
+                           "JOIN pg_namespace n ON n.oid=c.relnamespace "
+                           "WHERE n.nspname NOT IN ('pg_catalog','information_schema') "
+                           "AND n.nspname NOT LIKE 'pg_toast%' ORDER BY 1,2,3")
+            return {(str(row[0]), str(row[1]), str(row[2])): str(row[3])
+                    for row in cursor.fetchall()}
+    finally:
+        connection.close()
+
+
+def _copy_constraint(target: dict[str, Any], key: tuple[str, str, str], definition: str) -> None:
+    connection = psycopg2.connect(
+        host=target["host"], port=int(target["port"]), dbname=target["database"],
+        user=target["username"], password=target["password"],
+        sslmode=target.get("sslmode", "prefer"), connect_timeout=10,
+        options="-c statement_timeout=300000",
+    )
+    try:
+        with connection, connection.cursor() as cursor:
+            cursor.execute(sql.SQL("ALTER TABLE {}.{} ADD CONSTRAINT {} ").format(
+                sql.Identifier(key[0]), sql.Identifier(key[1]), sql.Identifier(key[2])) + sql.SQL(definition))
+    finally:
+        connection.close()
+
+
 def _registry() -> dict[str, dict[str, Any]]:
     root = Path(os.environ.get("ORACLE_SINGLE_ROOT") or Path(__file__).resolve().parents[1])
     path = root / ".db" / "connections.json"
@@ -327,6 +363,72 @@ def copy_designated_db_indexes(args: dict[str, Any]) -> dict[str, Any]:
                 created.append({"schema": schema, "index": index})
             except Exception as exc:
                 failures.append({"schema": schema, "index": index,
+                                 "error_type": type(exc).__name__})
+    return {"available": not failures, "connected": True, "dry_run": False,
+            "created_count": len(created), "created": created[:200],
+            "failures": failures[:200], "plan": plan}
+
+
+def copy_designated_db_constraints(args: dict[str, Any]) -> dict[str, Any]:
+    dbname = str(args.get("dbname") or "").strip()
+    port = args.get("expected_port")
+    workers = args.get("workers", 1)
+    if not dbname or len(dbname) > 128:
+        raise ValueError("dbname must be a non-empty database name")
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError("expected_port must be an integer from 1 through 65535")
+    if isinstance(workers, bool) or not isinstance(workers, int) or not 1 <= workers <= 16:
+        raise ValueError("workers must be an integer from 1 through 16")
+    pair = _selected_pair(args)
+    if pair is None:
+        return {"available": False, "reason": "Source or target saved connection could not be resolved"}
+    source, target, source_name, target_name = pair
+    if str(target.get("database")) != dbname or int(target.get("port")) != port:
+        raise ValueError("dbname and expected_port must match the saved target connection")
+    plan_base = {"source_connection": source_name, "source_database": str(source["database"]),
+                 "target_connection": target_name, "target_database": dbname,
+                 "target_host": str(target["host"]), "target_port": port,
+                 "operation": "copy missing constraints"}
+    if not bool(args.get("connect", True)):
+        return {"available": True, "connected": False, "plan": plan_base}
+    try:
+        source_constraints = _constraint_rows(source)
+        target_constraints = _constraint_rows(target)
+    except Exception as exc:
+        return {"available": False, "connected": False, "plan": plan_base,
+                "reason": f"Constraint catalog lookup failed ({type(exc).__name__})"}
+    missing = [(key, definition) for key, definition in source_constraints.items() if key not in target_constraints]
+    conflicting = [key for key in source_constraints.keys() & target_constraints.keys()
+                   if source_constraints[key] != target_constraints[key]]
+    names = [{"schema": key[0], "table": key[1], "constraint": key[2]} for key, _ in missing]
+    plan = {**plan_base, "source_constraint_count": len(source_constraints),
+            "target_constraint_count": len(target_constraints), "missing_count": len(missing),
+            "missing": names[:200], "missing_truncated": len(names) > 200,
+            "conflicting_definitions": [{"schema": key[0], "table": key[1], "constraint": key[2]}
+                                         for key in conflicting[:200]],
+            "conflict_count": len(conflicting), "workers": workers,
+            "detach_requested": bool(args.get("detach", False))}
+    if bool(args.get("dry_run", True)) or not bool(args.get("confirm", False)):
+        return {"available": True, "connected": True, "dry_run": True,
+                "confirm_required": not bool(args.get("confirm", False)), "plan": plan}
+    if bool(args.get("detach", False)):
+        return {"available": False, "connected": True, "dry_run": False,
+                "plan": plan,
+                "reason": "Detached constraint-copy jobs are not supported by this MCP process"}
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    created: list[dict[str, str]] = []
+    failures: list[dict[str, str]] = []
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="designated-constraint-copy") as pool:
+        futures = {pool.submit(_copy_constraint, target, key, definition): key
+                   for key, definition in missing}
+        for future in as_completed(futures):
+            key = futures[future]
+            try:
+                future.result()
+                created.append({"schema": key[0], "table": key[1], "constraint": key[2]})
+            except Exception as exc:
+                failures.append({"schema": key[0], "table": key[1], "constraint": key[2],
                                  "error_type": type(exc).__name__})
     return {"available": not failures, "connected": True, "dry_run": False,
             "created_count": len(created), "created": created[:200],

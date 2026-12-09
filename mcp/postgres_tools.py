@@ -212,6 +212,10 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
         from designated_db_tools import copy_designated_db_indexes
 
         return copy_designated_db_indexes(args)
+    if name == "copy_designated_db_constraints":
+        from designated_db_tools import copy_designated_db_constraints
+
+        return copy_designated_db_constraints(args)
     if name == "partition_strategy_suggest":
         schema=str(args.get("schema","public")); table=str(args["table"])
         with connect() as connection:

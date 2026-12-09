@@ -123,3 +123,58 @@ def connect_hermes_expert_mcp(args: dict[str, Any]) -> dict[str, Any]:
     return {"available": not failures, "server": server_name, "dry_run": False,
             "changed": bool(changed), "profiles_updated": changed, "failures": failures,
             "profiles_scanned": len(plan)}
+
+
+def disconnect_hermes_default_mcp(args: dict[str, Any]) -> dict[str, Any]:
+    home = Path(args.get("home") or Path.home() / ".hermes").expanduser()
+    server_name = os.environ.get("HERMES_DEFAULT_MCP_NAME", "myoracle").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", server_name):
+        raise ValueError("HERMES_DEFAULT_MCP_NAME must be a simple MCP server name")
+    targets: list[tuple[str, Path]] = [("default", home / "config.yaml")]
+    profiles_root = home / "profiles"
+    if profiles_root.is_dir() and not profiles_root.is_symlink():
+        for path in sorted(profiles_root.iterdir(), key=lambda item: item.name.casefold()):
+            config_path = path / "config.yaml"
+            if _PROFILE.fullmatch(path.name) and path.is_dir() and not path.is_symlink() and config_path.is_file() and not config_path.is_symlink():
+                targets.append((path.name, config_path))
+    plans: list[dict[str, Any]] = []
+    parsed: list[tuple[str, Path, dict[str, Any]]] = []
+    for profile, path in targets:
+        if not path.exists():
+            plans.append({"profile": profile, "path": str(path), "action": "skip_missing"})
+            continue
+        try:
+            config = _load_yaml(path)
+        except ValueError as exc:
+            plans.append({"profile": profile, "path": str(path), "action": "skip_invalid_config",
+                          "reason": str(exc)})
+            continue
+        servers = config.get("mcp_servers")
+        if servers is None:
+            plans.append({"profile": profile, "path": str(path), "action": "already_disconnected"})
+        elif not isinstance(servers, dict):
+            plans.append({"profile": profile, "path": str(path), "action": "skip_invalid_mcp_servers"})
+        elif server_name not in servers:
+            plans.append({"profile": profile, "path": str(path), "action": "already_disconnected"})
+        else:
+            plans.append({"profile": profile, "path": str(path), "action": "remove"})
+            parsed.append((profile, path, config))
+    planned = [item for item in plans if item["action"] == "remove"]
+    dry_run = bool(args.get("dry_run", True))
+    confirm = bool(args.get("confirm", False))
+    if dry_run or not confirm:
+        return {"available": True, "server": server_name, "dry_run": True,
+                "confirm_required": bool(planned) and not confirm,
+                "profiles_scanned": len(plans), "planned": len(planned), "profiles": plans}
+    changed: list[str] = []
+    failures: list[dict[str, str]] = []
+    for profile, path, config in parsed:
+        config["mcp_servers"].pop(server_name, None)
+        try:
+            _write_yaml(path, config)
+            changed.append(profile)
+        except (OSError, ValueError) as exc:
+            failures.append({"profile": profile, "error_type": type(exc).__name__})
+    return {"available": not failures, "server": server_name, "dry_run": False,
+            "changed": bool(changed), "profiles_updated": changed, "failures": failures,
+            "profiles_scanned": len(plans)}

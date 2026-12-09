@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -127,3 +128,64 @@ def install_python_package_all(args: dict[str, Any]) -> dict[str, Any]:
             "dry_run": dry_run if action != "sync_status" else True,
             "interpreters_found": len(paths), "interpreters_selected": len(selected),
             "excluded": len(paths) - len(selected), "results": results}
+
+
+def probe_expert_package(args: dict[str, Any]) -> dict[str, Any]:
+    raw_packages = args.get("packages", [])
+    if not isinstance(raw_packages, list) or len(raw_packages) > 20:
+        raise ValueError("packages must be a list of at most 20 package names")
+    packages: list[str] = []
+    for item in raw_packages:
+        if not isinstance(item, str) or not _PACKAGE.fullmatch(item.strip()) or "[" in item:
+            raise ValueError("packages must contain plain Python distribution names")
+        if item.strip() not in packages:
+            packages.append(item.strip())
+    timeout = args.get("timeout", 120)
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 600:
+        raise ValueError("timeout must be an integer from 1 to 600 seconds")
+    deadline = time.monotonic() + timeout
+    interpreters = _interpreter_list()[:20]
+    results: list[dict[str, Any]] = []
+    for package in packages:
+        module = re.sub(r"[-.]", "_", package)
+        checks: list[dict[str, Any]] = []
+        for interpreter in interpreters:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                checks.append({"interpreter": interpreter, "available": False, "reason": "Probe deadline reached"})
+                continue
+            code = (
+                "import importlib.util,importlib.metadata,json,sys; "
+                "pkg=sys.argv[1]; mod=sys.argv[2]; "
+                "spec=importlib.util.find_spec(mod); "
+                "exec(\"try: version=importlib.metadata.version(pkg)\\nexcept importlib.metadata.PackageNotFoundError: version=None\"); "
+                "print(json.dumps({'importable':spec is not None,'version':version}))"
+            )
+            try:
+                process = subprocess.run([interpreter, "-c", code, package, module],
+                                         capture_output=True, text=True, encoding="utf-8",
+                                         errors="replace", timeout=min(10, remaining), check=False)
+            except subprocess.TimeoutExpired:
+                checks.append({"interpreter": interpreter, "available": False, "reason": "Timed out"})
+                continue
+            except OSError:
+                checks.append({"interpreter": interpreter, "available": False, "reason": "Interpreter could not be started"})
+                continue
+            if process.returncode != 0:
+                checks.append({"interpreter": interpreter, "available": False,
+                               "reason": "Package probe failed"})
+                continue
+            try:
+                state = json.loads(process.stdout)
+            except json.JSONDecodeError:
+                checks.append({"interpreter": interpreter, "available": False,
+                               "reason": "Package probe returned invalid data"})
+                continue
+            checks.append({"interpreter": interpreter,
+                           "available": bool(state.get("importable")),
+                           "version": state.get("version")})
+        results.append({"package": package,
+                        "available": any(item.get("available") for item in checks),
+                        "checks": checks})
+    return {"timeout_seconds": timeout, "interpreters_checked": len(interpreters),
+            "results": results}

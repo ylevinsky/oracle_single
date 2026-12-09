@@ -50,6 +50,7 @@ _CORE_TOOLS = {
     "azure_tenant_id",
     "azure_cli_login",
     "install_python_package_all",
+    "probe_expert_package",
     "aws_knowledge_call",
     "aws_knowledge_get_regional_availability",
     "aws_knowledge_list_regions",
@@ -730,6 +731,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from python_package_tools import install_python_package_all
 
         return install_python_package_all(args)
+    if spec.name == "probe_expert_package":
+        from python_package_tools import probe_expert_package
+
+        return probe_expert_package(args)
     if spec.name.startswith("aws_knowledge_"):
         from aws_knowledge_tools import run as run_aws_knowledge
 

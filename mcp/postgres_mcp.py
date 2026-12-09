@@ -149,6 +149,7 @@ _CORE_TOOLS = {
     "gmail_imap_empty_spam",
     "gmail_imap_prune_sender",
     "gmail_imap_restore_to_label",
+    "gmail_imap_prune_all_domains",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -843,10 +844,11 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
 
         return {"onepassword_status": onepassword_status,
                 "onepassword_service_account": onepassword_service_account}[spec.name](args)
-    if spec.name in {"gmail_imap_search", "gmail_imap_accounts", "gmail_imap_read", "gmail_imap_delete_marketing", "gmail_imap_delete_old_mail", "gmail_imap_empty_spam", "gmail_imap_prune_sender", "gmail_imap_restore_to_label"}:
+    if spec.name in {"gmail_imap_search", "gmail_imap_accounts", "gmail_imap_read", "gmail_imap_delete_marketing", "gmail_imap_delete_old_mail", "gmail_imap_empty_spam", "gmail_imap_prune_sender", "gmail_imap_restore_to_label", "gmail_imap_prune_all_domains"}:
         from gmail_imap_tools import (gmail_imap_accounts, gmail_imap_delete_marketing,
                                       gmail_imap_delete_old_mail, gmail_imap_empty_spam,
                                       gmail_imap_prune_sender, gmail_imap_restore_to_label,
+                                      gmail_imap_prune_all_domains,
                                       gmail_imap_read, gmail_imap_search)
 
         return {"gmail_imap_search": gmail_imap_search,
@@ -856,7 +858,8 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                 "gmail_imap_delete_old_mail": gmail_imap_delete_old_mail,
                 "gmail_imap_empty_spam": gmail_imap_empty_spam,
                 "gmail_imap_prune_sender": gmail_imap_prune_sender,
-                "gmail_imap_restore_to_label": gmail_imap_restore_to_label}[spec.name](args)
+                "gmail_imap_restore_to_label": gmail_imap_restore_to_label,
+                "gmail_imap_prune_all_domains": gmail_imap_prune_all_domains}[spec.name](args)
     if spec.name == "list_gcp_old_network_arch_instances":
         from gcp_sql_tools import list_gcp_old_network_arch_instances
 

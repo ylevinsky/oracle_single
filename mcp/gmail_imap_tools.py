@@ -10,6 +10,7 @@ from datetime import date, timedelta
 from email import policy
 from email.errors import MessageError
 from email.parser import BytesParser
+from email.utils import getaddresses
 from typing import Any
 
 
@@ -648,6 +649,101 @@ def gmail_imap_restore_to_label(args: dict[str, Any]) -> dict[str, Any]:
         return {"available": True, "account": account, "mailbox": mailbox,
                 "sender": sender, "label": label, "matched_count": len(uids),
                 "changed_count": len(uids), "changed": True, "action": "restored_and_labeled"}
+    except imaplib.IMAP4.error:
+        return {"available": False, "account": account,
+                "reason": "Gmail IMAP authentication or request failed; response details suppressed"}
+    except (OSError, TimeoutError, ValueError):
+        return {"available": False, "account": account,
+                "reason": "Gmail IMAP connection or response failed"}
+    finally:
+        if client is not None:
+            try:
+                client.logout()
+            except (imaplib.IMAP4.error, OSError):
+                pass
+
+
+def gmail_imap_prune_all_domains(args: dict[str, Any]) -> dict[str, Any]:
+    account = str(args.get("account") or "default").strip()
+    if not _ACCOUNT.fullmatch(account):
+        raise ValueError("account contains unsupported characters")
+    keep = args.get("keep", 0)
+    if isinstance(keep, bool) or not isinstance(keep, int) or not 0 <= keep <= 10000:
+        raise ValueError("keep must be an integer from 0 to 10000")
+    max_moves = args.get("max_moves", 100)
+    if isinstance(max_moves, bool) or not isinstance(max_moves, int) or not 1 <= max_moves <= 500:
+        raise ValueError("max_moves must be an integer from 1 to 500")
+    raw_exclude = args.get("exclude", [])
+    if not isinstance(raw_exclude, list) or len(raw_exclude) > 100:
+        raise ValueError("exclude must be a list of at most 100 email domains")
+    excluded: set[str] = set()
+    for item in raw_exclude:
+        if not isinstance(item, str) or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", item.strip()):
+            raise ValueError("exclude may contain only email domains")
+        excluded.add(item.strip().casefold().lstrip("."))
+    confirm = bool(args.get("confirm", False))
+    credentials = _credentials(account)
+    if credentials is None:
+        return {"available": False, "account": account,
+                "reason": "Configure this account with GMAIL_IMAP_ACCOUNTS_JSON or GMAIL_IMAP_USER and GMAIL_IMAP_APP_PASSWORD"}
+    client: imaplib.IMAP4_SSL | None = None
+    try:
+        client = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=25)
+        client.login(*credentials)
+        status, _ = client.select("INBOX", readonly=not confirm)
+        if status != "OK":
+            return {"available": False, "account": account, "reason": "Gmail could not select INBOX"}
+        status, data = client.uid("SEARCH", None, "ALL")
+        if status != "OK" or not data or not isinstance(data[0], bytes):
+            return {"available": False, "account": account, "reason": "Gmail INBOX search failed"}
+        uids = data[0].split()
+        if len(uids) > 5000:
+            return {"available": False, "account": account, "matched_count": len(uids),
+                    "changed": False, "reason": "More than 5000 Inbox messages; narrow the mailbox before pruning"}
+        by_domain: dict[str, list[bytes]] = {}
+        for uid in uids:
+            fetch_status, fetched = client.uid("FETCH", uid.decode("ascii"), "(RFC822.HEADER)")
+            if fetch_status != "OK" or not fetched:
+                continue
+            raw_header = next((item[1] for item in fetched
+                               if isinstance(item, tuple) and len(item) > 1 and isinstance(item[1], bytes)), None)
+            if raw_header is None:
+                continue
+            message = BytesParser(policy=policy.default).parsebytes(raw_header, headersonly=True)
+            addresses = getaddresses(message.get_all("From", []))
+            sender = next((addr.casefold() for _, addr in addresses if "@" in addr), None)
+            if sender is None:
+                continue
+            domain = sender.rsplit("@", 1)[1]
+            if domain not in excluded and not any(domain.endswith("." + excluded_domain) for excluded_domain in excluded):
+                by_domain.setdefault(domain, []).append(uid)
+        candidates: list[bytes] = []
+        domain_counts: dict[str, int] = {}
+        for domain, domain_uids in by_domain.items():
+            newest_first = sorted(domain_uids, key=lambda value: int(value), reverse=True)
+            domain_counts[domain] = len(domain_uids)
+            candidates.extend(newest_first[keep:])
+        candidates = sorted(set(candidates), key=lambda value: int(value))[:max_moves]
+        if not confirm:
+            return {"available": True, "account": account, "mailbox": "INBOX",
+                    "keep_per_domain": keep, "max_moves": max_moves,
+                    "domain_message_counts": domain_counts,
+                    "matched_count": len(candidates),
+                    "preview_uids": [value.decode("ascii", errors="replace") for value in candidates[:100]],
+                    "truncated": len(candidates) > 100, "changed": False,
+                    "message": "Preview only; set confirm=true to move the listed matches to Trash"}
+        if not candidates:
+            return {"available": True, "account": account, "mailbox": "INBOX",
+                    "domain_message_counts": domain_counts, "matched_count": 0, "changed": False}
+        uid_set = b",".join(candidates).decode("ascii")
+        status, _ = client.uid("STORE", uid_set, "+X-GM-LABELS.SILENT", "(\\Trash)")
+        if status != "OK":
+            return {"available": False, "account": account, "matched_count": len(candidates),
+                    "changed": False, "reason": "Gmail could not move messages to Trash"}
+        return {"available": True, "account": account, "mailbox": "INBOX",
+                "domain_message_counts": domain_counts,
+                "matched_count": len(candidates), "changed_count": len(candidates),
+                "changed": True, "action": "moved_to_trash"}
     except imaplib.IMAP4.error:
         return {"available": False, "account": account,
                 "reason": "Gmail IMAP authentication or request failed; response details suppressed"}

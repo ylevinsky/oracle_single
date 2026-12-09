@@ -204,6 +204,7 @@ _CORE_TOOLS = {
     "disconnect_hermes_default_mcp",
     "run_mcp_weekly_sync",
     "restart_own_super_mcp_router",
+    "start_gcp_rdr_instances",
     "sync_profile_skills",
     "audit_global_config",
     "audit_agent_guardrails",
@@ -765,6 +766,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from router_restart_tools import restart_own_super_mcp_router
 
         return restart_own_super_mcp_router(args)
+    if spec.name == "start_gcp_rdr_instances":
+        from gcp_rdr_tools import start_gcp_rdr_instances
+
+        return start_gcp_rdr_instances(args)
     if spec.name == "sync_profile_skills":
         from skill_tools import sync_profile_skills
 

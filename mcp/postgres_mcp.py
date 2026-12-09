@@ -138,6 +138,7 @@ _CORE_TOOLS = {
     "list_approved_unmerged_or_unapplied_prs",
     "open_gcloud_login_terminal",
     "restart_launchd_service",
+    "repack_table",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -619,6 +620,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from macos_watchdog_tools import restart_launchd_service
 
         return restart_launchd_service(args)
+    if spec.name == "repack_table":
+        from pg_repack_tools import repack_table
+
+        return repack_table(args)
     if spec.name in {"inspect_airflow_internet_gates", "inspect_airflow_postgres_gates"}:
         from airflow_gate_tools import inspect_airflow_internet_gates, inspect_airflow_postgres_gates
 

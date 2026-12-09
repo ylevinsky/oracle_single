@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred thirty-six contracts dispatch
+arguments against the source JSON Schemas. Three hundred thirty-seven contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -209,6 +209,9 @@ the optional region filter narrows the output.
 supported System Settings panes; relaunch requests use a graceful quit first and run only on macOS.
 `request_aws_service_quota_increase` previews by default, identifies the selected AWS caller before
 submission, and requires `dry_run=false` plus `confirm=true`; it returns only quota request metadata.
+`list_e2e_staging_instances` lists read-only staging/E2E/preproduction database-server candidates
+from AWS RDS, Azure PostgreSQL Flexible Server, and GCP Cloud SQL, using resource names or environment
+labels as markers and returning partial results when one selected cloud is unavailable.
 `hermes_profile` lists profiles and previews profile create/delete/rename/identity-repair actions;
 mutating commands require dry_run=false and confirm=true, and default-profile deletion or rename is blocked.
 `hermes_update` reports the installed version and runs Hermes' update check for status; an actual

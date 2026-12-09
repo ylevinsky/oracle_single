@@ -52,6 +52,7 @@ _CORE_TOOLS = {
     "install_python_package_all",
     "probe_expert_package",
     "expert_package_config",
+    "verify_postgres_param_caps",
     "sync_tool_docs",
     "aws_knowledge_call",
     "aws_knowledge_get_regional_availability",
@@ -862,6 +863,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from expert_package_config_tools import expert_package_config
 
         return expert_package_config(args)
+    if spec.name == "verify_postgres_param_caps":
+        from postgres_param_caps_tools import verify_postgres_param_caps
+
+        return verify_postgres_param_caps(args)
     if spec.name == "sync_tool_docs":
         from tool_docs_sync import sync_tool_docs
 

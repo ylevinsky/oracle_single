@@ -209,3 +209,36 @@ def align_azure_e2e_source_params(args: dict[str, Any]) -> dict[str, Any]:
         applied.append(item["parameter"])
     return {**plan, "dry_run": False, "applied": applied, "failures": failures,
             "changed": bool(applied), "complete": not failures and len(applied) == len(changes)}
+
+
+def plan_azure_e2e_destroy_sequence(args: dict[str,Any]) -> dict[str,Any]:
+    """Build a read-only replica-first destroy order after ownership and topology checks."""
+    assessment=cleanup_e2e_azure_staging_servers({
+        "subscription":args.get("subscription"),
+        "resource_group":args.get("resource_group"),
+        "name":args.get("name"),
+        "customer":args.get("customer"),
+        "replica_resource_group":args.get("replica_resource_group"),
+    })
+    if not assessment.get("available"):
+        return {"available":False,"destruction_performed":False,
+                "reason":assessment.get("reason","Azure resource assessment failed")}
+    replicas=assessment.get("replicas",[])
+    blockers=assessment.get("blockers",[])
+    sequence=[]
+    if not blockers:
+        for replica in replicas:
+            sequence.append({"step":len(sequence)+1,"action":"delete_read_replica",
+                             "name":replica.get("name"),"resource_group":replica.get("resource_group"),
+                             "resource_id":replica.get("resource_id"),
+                             "requires_replication_detach":True})
+        sequence.append({"step":len(sequence)+1,"action":"delete_primary",
+                         "name":assessment.get("primary",{}).get("name"),
+                         "resource_group":args.get("resource_group"),
+                         "resource_id":assessment.get("primary",{}).get("resource_id"),
+                         "requires_replicas_absent":True})
+    return {"available":True,"can_destroy":not blockers,"destruction_performed":False,
+            "dry_run":bool(args.get("dry_run",True)),"subscription":args.get("subscription"),
+            "customer":args.get("customer"),"primary":assessment.get("primary"),
+            "replicas":replicas,"sequence":sequence,"blockers":blockers,
+            "note":"Read-only plan only. Remove direct read replicas before the primary; this tool never deletes resources."}

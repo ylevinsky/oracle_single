@@ -77,6 +77,7 @@ _CORE_TOOLS = {
     "sdm_readonly_query",
     "encrypt_config_binary_from_file",
     "upload_config_service_config_binary",
+    "plan_azure_e2e_destroy_sequence",
     "sync_tool_docs",
     "aws_knowledge_call",
     "aws_knowledge_get_regional_availability",
@@ -683,6 +684,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from azure_staging_tools import cleanup_e2e_azure_staging_servers
 
         return cleanup_e2e_azure_staging_servers(args)
+    if spec.name == "plan_azure_e2e_destroy_sequence":
+        from azure_staging_tools import plan_azure_e2e_destroy_sequence
+
+        return plan_azure_e2e_destroy_sequence(args)
     if spec.name == "align_azure_e2e_source_params":
         from azure_staging_tools import align_azure_e2e_source_params
 

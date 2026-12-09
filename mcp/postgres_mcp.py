@@ -68,6 +68,7 @@ _CORE_TOOLS = {
     "enable_aws_shared_cache_redis",
     "enable_aws_catalog_cache",
     "repair_hermes_skill_index",
+    "sync_agent_model_catalogs",
     "sync_tool_docs",
     "aws_knowledge_call",
     "aws_knowledge_get_regional_availability",
@@ -957,6 +958,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from hermes_skill_index_tools import repair_hermes_skill_index
 
         return repair_hermes_skill_index(args)
+    if spec.name == "sync_agent_model_catalogs":
+        from model_catalog_tools import sync_agent_model_catalogs
+
+        return sync_agent_model_catalogs(args)
     if spec.name == "sync_tool_docs":
         from tool_docs_sync import sync_tool_docs
 

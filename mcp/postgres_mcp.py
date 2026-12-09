@@ -138,6 +138,8 @@ _CORE_TOOLS = {
     "google_slides_create",
     "google_slides_batch_update",
     "google_slides_fill_two_column",
+    "google_drive_find",
+    "google_drive_download",
     "list_azure_support_tickets",
     "create_azure_support_ticket",
     "create_aws_support_case",
@@ -942,6 +944,11 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                 "google_slides_create": google_slides_create,
                 "google_slides_batch_update": google_slides_batch_update,
                 "google_slides_fill_two_column": google_slides_fill_two_column}[spec.name](args)
+    if spec.name in {"google_drive_find", "google_drive_download"}:
+        from google_drive_tools import google_drive_download, google_drive_find
+
+        return {"google_drive_find": google_drive_find,
+                "google_drive_download": google_drive_download}[spec.name](args)
     if spec.name in {"config_service_copy_param_to_yaml", "config_service_region_details",
                      "config_service_region_param_compare", "config_service_secret_match"}:
         from config_service_tools import (config_service_copy_param_to_yaml,

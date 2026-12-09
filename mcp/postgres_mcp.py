@@ -131,6 +131,7 @@ _CORE_TOOLS = {
     "slack_family_read",
     "slack_request_and_wait",
     "sonar_pr_diagnostics",
+    "run_shared_cache_script",
     "list_azure_support_tickets",
     "create_azure_support_ticket",
     "create_aws_support_case",
@@ -886,6 +887,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from sonar_tools import sonar_pr_diagnostics
 
         return sonar_pr_diagnostics(args)
+    if spec.name == "run_shared_cache_script":
+        from shared_cache_tools import run_shared_cache_script
+
+        return run_shared_cache_script(args)
     if spec.name == "inspect_db_pull_request":
         from pr_db_inspection import inspect_db_pull_request
 

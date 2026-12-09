@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred eighty-nine contracts dispatch
+arguments against the source JSON Schemas. Three hundred ninety contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -324,3 +324,5 @@ A bounded gateway probe can send a short prompt to selected OpenAI-compatible, A
 Slack can send a request and poll for a human reply with bounded wait and polling intervals; timeouts report that the original message was still sent.
 
 Sonar pull request diagnostics can return the quality gate and a bounded issue summary using SONAR_HOST_URL and SONAR_TOKEN from the environment.
+
+Shared-cache setup can be previewed or run from an administrator-configured script path; execution is confirmation-gated and output is bounded and redacted.

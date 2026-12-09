@@ -78,3 +78,19 @@ def export_terraform_password(args: dict[str, Any]) -> dict[str, Any]:
     return _command("POSTGRES_COMMON_EXPORT_TERRAFORM_PASSWORD_COMMAND",
                     {**payload, "destination": destination or None}, dry_run=dry_run,
                     auto_login=bool(args.get("auto_login", True)))
+
+
+def export_rds_password_from_remote_state(args: dict[str, Any]) -> dict[str, Any]:
+    workspace = str(args.get("workspace") or "").strip()
+    identifier = str(args.get("db_instance_identifier") or "").strip()
+    if not _WORKSPACE.fullmatch(workspace):
+        raise ValueError("workspace contains unsupported characters")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,62}", identifier):
+        raise ValueError("db_instance_identifier contains unsupported characters")
+    destination = str(args.get("destination") or "").strip()
+    if destination and destination not in {"private-choice-1", "private-choice-2"}:
+        raise ValueError("destination must be private-choice-1 or private-choice-2")
+    payload = {"workspace": workspace, "db_instance_identifier": identifier,
+               "destination": destination or None}
+    return _command("POSTGRES_COMMON_EXPORT_RDS_PASSWORD_FROM_REMOTE_STATE_COMMAND",
+                    payload, dry_run=False, auto_login=bool(args.get("auto_login", True)))

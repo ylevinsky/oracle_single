@@ -74,6 +74,8 @@ _CORE_TOOLS = {
     "queue_env0_cleanup_plan",
     "safe_redeploy_azure_db",
     "slack_desktop_post",
+    "pin_db_live_primary_flags",
+    "pin_db_replica_raise_flags",
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
     "test_valkey_auth",
@@ -818,6 +820,11 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from slack_desktop_tools import slack_desktop_post
 
         return slack_desktop_post(args)
+    if spec.name in {"pin_db_live_primary_flags", "pin_db_replica_raise_flags"}:
+        from pinned_db_flags_tools import pin_db_live_primary_flags, pin_db_replica_raise_flags
+
+        return {"pin_db_live_primary_flags": pin_db_live_primary_flags,
+                "pin_db_replica_raise_flags": pin_db_replica_raise_flags}[spec.name](args)
     if spec.name in {"list_db_entries", "list_db_info_entries", "db_entry_schema", "check_db_info_registration", "find_db_instance_references", "check_instance_consistency", "check_rds_dr_replica_overrides"}:
         from database_registry_tools import check_db_info_registration, check_instance_consistency, check_rds_dr_replica_overrides, db_entry_schema, find_db_instance_references, list_db_entries, list_db_info_entries
 

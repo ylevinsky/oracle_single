@@ -78,6 +78,7 @@ _CORE_TOOLS = {
     "pin_db_replica_raise_flags",
     "repair_dev_bastion_sdm_ssh",
     "llm_gateway_sync_credentials",
+    "run_support_workflow",
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
     "test_valkey_auth",
@@ -835,6 +836,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from llm_gateway_sync_tools import llm_gateway_sync_credentials
 
         return llm_gateway_sync_credentials(args)
+    if spec.name == "run_support_workflow":
+        from support_workflow_tools import run_support_workflow
+
+        return run_support_workflow(args)
     if spec.name in {"list_db_entries", "list_db_info_entries", "db_entry_schema", "check_db_info_registration", "find_db_instance_references", "check_instance_consistency", "check_rds_dr_replica_overrides"}:
         from database_registry_tools import check_db_info_registration, check_instance_consistency, check_rds_dr_replica_overrides, db_entry_schema, find_db_instance_references, list_db_entries, list_db_info_entries
 

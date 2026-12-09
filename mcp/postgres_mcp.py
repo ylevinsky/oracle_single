@@ -72,6 +72,7 @@ _CORE_TOOLS = {
     "scope_bot_config",
     "scope_bot_delegation",
     "sync_bot_config",
+    "migrate_browser_profile",
     "sync_tool_docs",
     "aws_knowledge_call",
     "aws_knowledge_get_regional_availability",
@@ -972,6 +973,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                   "scope_bot_delegation":scope_bot_delegation,
                   "sync_bot_config":sync_bot_config}
         return handlers[spec.name](args)
+    if spec.name == "migrate_browser_profile":
+        from browser_profile_tools import migrate_browser_profile
+
+        return migrate_browser_profile(args)
     if spec.name == "sync_tool_docs":
         from tool_docs_sync import sync_tool_docs
 

@@ -75,6 +75,8 @@ _CORE_TOOLS = {
     "migrate_browser_profile",
     "sdm_login",
     "sdm_readonly_query",
+    "encrypt_config_binary_from_file",
+    "upload_config_service_config_binary",
     "sync_tool_docs",
     "aws_knowledge_call",
     "aws_knowledge_get_regional_availability",
@@ -987,6 +989,12 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from sdm_readonly_tools import sdm_readonly_query
 
         return sdm_readonly_query(args)
+    if spec.name in {"encrypt_config_binary_from_file", "upload_config_service_config_binary"}:
+        from config_binary_tools import encrypt_config_binary_from_file, upload_config_service_config_binary
+
+        handlers={"encrypt_config_binary_from_file":encrypt_config_binary_from_file,
+                  "upload_config_service_config_binary":upload_config_service_config_binary}
+        return handlers[spec.name](args)
     if spec.name == "sync_tool_docs":
         from tool_docs_sync import sync_tool_docs
 

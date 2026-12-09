@@ -188,6 +188,7 @@ _CORE_TOOLS = {
     "sync_global_skill",
     "sync_global_config",
     "prune_legacy_agent_legacy_symlinks",
+    "set_gui_login_env",
     "sync_profile_skills",
     "audit_global_config",
     "audit_agent_guardrails",
@@ -694,6 +695,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from skill_tools import prune_legacy_agent_legacy_symlinks
 
         return prune_legacy_agent_legacy_symlinks(args)
+    if spec.name == "set_gui_login_env":
+        from windows_environment_tools import set_gui_login_env
+
+        return set_gui_login_env(args)
     if spec.name == "sync_profile_skills":
         from skill_tools import sync_profile_skills
 

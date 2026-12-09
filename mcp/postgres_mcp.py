@@ -67,6 +67,7 @@ _CORE_TOOLS = {
     "refresh_airflow_postgres_dag",
     "regenerate_pq_workbook",
     "build_e2e_teardown_branches",
+    "verify_db_info_passwords",
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
     "test_valkey_auth",
@@ -789,6 +790,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from e2e_teardown_branch_tools import build_e2e_teardown_branches
 
         return build_e2e_teardown_branches(args)
+    if spec.name == "verify_db_info_passwords":
+        from db_info_password_tools import verify_db_info_passwords
+
+        return verify_db_info_passwords(args)
     if spec.name in {"list_db_entries", "list_db_info_entries", "db_entry_schema", "check_db_info_registration", "find_db_instance_references", "check_instance_consistency", "check_rds_dr_replica_overrides"}:
         from database_registry_tools import check_db_info_registration, check_instance_consistency, check_rds_dr_replica_overrides, db_entry_schema, find_db_instance_references, list_db_entries, list_db_info_entries
 

@@ -72,6 +72,7 @@ _CORE_TOOLS = {
     "export_terraform_password",
     "export_rds_password_from_remote_state",
     "queue_env0_cleanup_plan",
+    "safe_redeploy_azure_db",
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
     "test_valkey_auth",
@@ -808,6 +809,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from env0_cleanup_plan_tools import queue_env0_cleanup_plan
 
         return queue_env0_cleanup_plan(args)
+    if spec.name == "safe_redeploy_azure_db":
+        from azure_safe_redeploy_tools import safe_redeploy_azure_db
+
+        return safe_redeploy_azure_db(args)
     if spec.name in {"list_db_entries", "list_db_info_entries", "db_entry_schema", "check_db_info_registration", "find_db_instance_references", "check_instance_consistency", "check_rds_dr_replica_overrides"}:
         from database_registry_tools import check_db_info_registration, check_instance_consistency, check_rds_dr_replica_overrides, db_entry_schema, find_db_instance_references, list_db_entries, list_db_info_entries
 

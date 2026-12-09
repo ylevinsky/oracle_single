@@ -159,3 +159,135 @@ def report_not_approved_prs_to_slack(args: dict[str, Any]) -> dict[str, Any]:
                                    "dry_run": args.get("dry_run", False)})
     return {**sent, "count": len(prs), "repositories_checked": scan.get("repositories_checked"),
             "truncated": scan.get("truncated", False)}
+
+
+def _family_token(identity: str) -> tuple[str, str] | None:
+    if identity == "auto":
+        if os.environ.get("SLACK_USER_TOKEN", "").strip():
+            identity = "user"
+        else:
+            identity = "bot"
+    variable = "SLACK_USER_TOKEN" if identity == "user" else "SLACK_BOT_TOKEN"
+    token = os.environ.get(variable, "").strip()
+    return (identity, token) if token else None
+
+
+def _family_api(token: str, method: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    request = Request(_SLACK_API + method,
+                      data=json.dumps(payload or {}).encode("utf-8") if payload is not None else None,
+                      headers={"Authorization": f"Bearer {token}", "Accept": "application/json",
+                               "Content-Type": "application/json; charset=utf-8"},
+                      method="POST")
+    try:
+        with urlopen(request, timeout=20) as response:
+            raw = response.read(256 * 1024 + 1)
+    except HTTPError as exc:
+        raise RuntimeError(f"Slack API request failed (HTTP {exc.code})") from None
+    except (URLError, TimeoutError, OSError) as exc:
+        raise RuntimeError(f"Slack API request failed ({type(exc).__name__})") from None
+    if len(raw) > 256 * 1024:
+        raise RuntimeError("Slack API response exceeded the 256 KB limit")
+    try:
+        result = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        raise RuntimeError("Slack API returned invalid JSON") from None
+    if not isinstance(result, dict):
+        raise RuntimeError("Slack API returned an unexpected response")
+    return result
+
+
+def slack_family_auth_check(args: dict[str, Any] | None = None) -> dict[str, Any]:
+    identities: list[dict[str, Any]] = []
+    for identity, variable in (("user", "SLACK_USER_TOKEN"), ("bot", "SLACK_BOT_TOKEN")):
+        token = os.environ.get(variable, "").strip()
+        if not token:
+            identities.append({"identity": identity, "configured": False, "authenticated": False})
+            continue
+        try:
+            response = _family_api(token, "auth.test")
+        except RuntimeError:
+            identities.append({"identity": identity, "configured": True, "authenticated": False,
+                               "reason": "Slack auth check request failed"})
+            continue
+        if response.get("ok") is True:
+            identities.append({"identity": identity, "configured": True, "authenticated": True,
+                               "user_id": response.get("user_id"), "team_id": response.get("team_id"),
+                               "team": response.get("team"), "user": response.get("user"),
+                               "bot_id": response.get("bot_id")})
+        else:
+            identities.append({"identity": identity, "configured": True, "authenticated": False,
+                               "reason": "Slack rejected the configured token"})
+    return {"available": any(item["authenticated"] for item in identities), "identities": identities}
+
+
+def slack_family_post(args: dict[str, Any]) -> dict[str, Any]:
+    channel = str(args.get("channel") or "").strip()
+    text = args.get("text")
+    identity = str(args.get("identity") or "user").strip().casefold()
+    dry_run = bool(args.get("dry_run", False))
+    if not _CHANNEL.fullmatch(channel):
+        raise ValueError("channel must be a Slack channel ID or name")
+    if not isinstance(text, str) or not text.strip() or len(text) > 40000 or "\x00" in text:
+        raise ValueError("text must contain 1 to 40000 characters and no NUL bytes")
+    if identity not in {"user", "bot"}:
+        raise ValueError("identity must be user or bot")
+    result: dict[str, Any] = {"available": True, "identity": identity, "channel": channel,
+                              "sent": False, "dry_run": dry_run, "text_length": len(text)}
+    if dry_run:
+        result["preview"] = text
+        return result
+    selected = _family_token(identity)
+    if selected is None:
+        variable = "SLACK_USER_TOKEN" if identity == "user" else "SLACK_BOT_TOKEN"
+        return {**result, "available": False, "reason": f"Set {variable} to use Slack {identity} identity"}
+    try:
+        response = _family_api(selected[1], "chat.postMessage",
+                               {"channel": channel, "text": text, "link_names": False,
+                                "unfurl_links": False, "unfurl_media": False})
+    except RuntimeError as exc:
+        return {**result, "available": False, "reason": str(exc)}
+    if response.get("ok") is not True:
+        error = response.get("error")
+        safe_error = str(error)[:80] if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,80}", error) else "unknown_error"
+        return {**result, "available": False, "reason": f"Slack rejected the message ({safe_error})"}
+    return {**result, "sent": True, "channel": str(response.get("channel") or channel),
+            "timestamp": response.get("ts")}
+
+
+def slack_family_read(args: dict[str, Any]) -> dict[str, Any]:
+    channel = str(args.get("channel") or "").strip()
+    identity = str(args.get("identity") or "auto").strip().casefold()
+    limit = args.get("limit", 5)
+    dry_run = bool(args.get("dry_run", False))
+    if not _CHANNEL.fullmatch(channel):
+        raise ValueError("channel must be a Slack channel ID or name")
+    if identity not in {"auto", "user", "bot"}:
+        raise ValueError("identity must be auto, user, or bot")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+        raise ValueError("limit must be an integer from 1 to 1000")
+    selected = _family_token(identity)
+    if selected is None:
+        return {"available": False, "channel": channel,
+                "reason": "Configure SLACK_USER_TOKEN or SLACK_BOT_TOKEN for the selected identity"}
+    if dry_run:
+        return {"available": True, "identity": selected[0], "channel": channel,
+                "dry_run": True, "messages": [], "changed": False}
+    try:
+        response = _family_api(selected[1], "conversations.history",
+                               {"channel": channel, "limit": limit, "inclusive": False})
+    except RuntimeError as exc:
+        return {"available": False, "identity": selected[0], "channel": channel, "reason": str(exc)}
+    if response.get("ok") is not True:
+        error = response.get("error")
+        safe_error = str(error)[:80] if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,80}", error) else "unknown_error"
+        return {"available": False, "identity": selected[0], "channel": channel,
+                "reason": f"Slack rejected the history request ({safe_error})"}
+    messages = response.get("messages")
+    if not isinstance(messages, list):
+        return {"available": False, "identity": selected[0], "channel": channel,
+                "reason": "Slack returned an invalid history response"}
+    result_messages = [{"timestamp": item.get("ts"), "user": item.get("user"),
+                        "text": str(item.get("text") or "")[:4000]}
+                       for item in messages[:limit] if isinstance(item, dict)]
+    return {"available": True, "identity": selected[0], "channel": channel,
+            "messages": result_messages, "has_more": bool(response.get("has_more"))}

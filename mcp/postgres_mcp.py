@@ -124,6 +124,9 @@ _CORE_TOOLS = {
     "announce_pr_approval",
     "slack_bot_send_message",
     "report_not_approved_prs_to_slack",
+    "slack_family_auth_check",
+    "slack_family_post",
+    "slack_family_read",
     "list_azure_support_tickets",
     "create_azure_support_ticket",
     "create_aws_support_case",
@@ -766,12 +769,17 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                  "post_pr_comment":post_pr_comment,
                  "enable_pr_squash_auto_merge":enable_pr_squash_auto_merge}[spec.name]
         return handler(args)
-    if spec.name in {"announce_pr_approval", "slack_bot_send_message", "report_not_approved_prs_to_slack"}:
-        from slack_tools import announce_pr_approval, report_not_approved_prs_to_slack, slack_bot_send_message
+    if spec.name in {"announce_pr_approval", "slack_bot_send_message", "report_not_approved_prs_to_slack", "slack_family_auth_check", "slack_family_post", "slack_family_read"}:
+        from slack_tools import (announce_pr_approval, report_not_approved_prs_to_slack,
+                                 slack_bot_send_message, slack_family_auth_check,
+                                 slack_family_post, slack_family_read)
 
         return {"announce_pr_approval": announce_pr_approval,
                 "slack_bot_send_message": slack_bot_send_message,
-                "report_not_approved_prs_to_slack": report_not_approved_prs_to_slack}[spec.name](args)
+                "report_not_approved_prs_to_slack": report_not_approved_prs_to_slack,
+                "slack_family_auth_check": slack_family_auth_check,
+                "slack_family_post": slack_family_post,
+                "slack_family_read": slack_family_read}[spec.name](args)
     if spec.name == "inspect_db_pull_request":
         from pr_db_inspection import inspect_db_pull_request
 

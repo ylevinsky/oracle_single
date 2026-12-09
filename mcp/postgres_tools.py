@@ -128,7 +128,7 @@ def _explain_with_hypopg(
     buffers: bool,
     output_format: str,
     timeout_ms: int,
-) -> tuple[Any, list[str]]:
+) -> tuple[Any, list[str], list[int]]:
     """Explain a read-only query with session-local HypoPG indexes."""
     if not index_definitions:
         raise ValueError("at least one hypothetical index definition is required")
@@ -143,6 +143,7 @@ def _explain_with_hypopg(
 
     plan = None
     names: list[str] = []
+    sizes: list[int] = []
     extension_schema: str | None = None
     try:
         _readonly(connection, timeout_ms)
@@ -155,7 +156,7 @@ def _explain_with_hypopg(
             if not extension:
                 raise RuntimeError("HypoPG is not installed in the selected database")
             extension_schema = str(extension[0])
-            create_index = sql.SQL("SELECT indexname FROM {}.hypopg_create_index(%s)").format(
+            create_index = sql.SQL("SELECT indexrelid,indexname FROM {}.hypopg_create_index(%s)").format(
                 sql.Identifier(extension_schema)
             )
             for definition in normalized:
@@ -163,7 +164,13 @@ def _explain_with_hypopg(
                 row = cursor.fetchone()
                 if row is None:
                     raise RuntimeError("HypoPG did not accept a hypothetical index definition")
-                names.append(str(row[0]))
+                sizes_query = sql.SQL("SELECT {}.hypopg_relation_size(%s)").format(
+                    sql.Identifier(extension_schema)
+                )
+                cursor.execute(sizes_query, (row[0],))
+                size_row = cursor.fetchone()
+                names.append(str(row[1]))
+                sizes.append(int(size_row[0] or 0) if size_row else 0)
             explain = "EXPLAIN (FORMAT " + ("JSON" if output_format == "json" else "TEXT")
             explain += ", ANALYZE " + ("true" if analyze else "false")
             explain += ", BUFFERS " + ("true" if buffers else "false") + ") " + statement
@@ -181,7 +188,7 @@ def _explain_with_hypopg(
                 connection.rollback()
             except Exception:
                 connection.rollback()
-    return plan, names
+    return plan, names, sizes
 
 
 def _foreign_key_edges(connect: Callable[[], Any], schema: str | None = None,
@@ -514,11 +521,12 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
         with connect() as connection:
             hypothetical_indexes = args.get("hypothetical_indexes") or []
             if hypothetical_indexes:
-                plan, index_names = _explain_with_hypopg(
+                plan, index_names, index_sizes = _explain_with_hypopg(
                     connection, statement, hypothetical_indexes, analyze, buffers, fmt, timeout
                 )
                 return {"plan": plan, "analyze": analyze, "format": fmt,
-                        "hypothetical_indexes": index_names}
+                        "hypothetical_indexes": [{"name": index_name, "estimated_size_bytes": size}
+                                                   for index_name, size in zip(index_names, index_sizes, strict=True)]}
             _readonly(connection, timeout)
             with connection.cursor() as cursor:
                 cursor.execute(

@@ -287,7 +287,9 @@ capability limits where optional extensions or historical samples are unavailabl
 Search calls can opt into an in-process BM25 reranking pass with `apply_reranker`;
 `explain_query` accepts hypothetical `CREATE INDEX` definitions when HypoPG is
 installed in the selected database. `index_recommendations` can compare supplied
-candidate indexes against a query plan and apply a minimum improvement threshold.
+candidate indexes against a query plan and apply a minimum improvement threshold;
+query and workload index analysis derive bounded candidates from sequential-scan
+filters and simulate them when HypoPG is available.
 Hypothetical indexes are reset after planning and are never persisted as database
 objects.
 `check_instance_consistency` compares peer records from explicitly configured

@@ -109,6 +109,7 @@ def _simulate_index_candidates(
     min_improvement_pct: float,
     max_candidates: int,
     max_runtime_seconds: int = 30,
+    max_index_size_mb: int | None = None,
 ) -> dict[str, Any]:
     from postgres_tools import _explain_with_hypopg
 
@@ -118,14 +119,32 @@ def _simulate_index_candidates(
     selected = candidates[: max(1, min(int(max_candidates), 100))]
     if not selected:
         raise ValueError("at least one candidate index definition is required")
-    timeout_ms = max(1000, min(int(max_runtime_seconds), 300)) * 1000
-    baseline = _plan_total_cost(_explain(query, connect, timeout_ms=timeout_ms))
+    runtime_budget = max(1, min(int(max_runtime_seconds), 300))
+    deadline = time.monotonic() + runtime_budget
+    baseline = _plan_total_cost(_explain(query, connect, timeout_ms=runtime_budget * 1000))
     results = []
     for definition in selected:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        timeout_ms = max(1000, min(300000, int(remaining * 1000)))
         with connect() as connection:
-            plan, names = _explain_with_hypopg(
+            plan, names, sizes = _explain_with_hypopg(
                 connection, query, [definition], False, False, "json", timeout_ms
             )
+        estimated_size = sizes[0] if sizes else 0
+        if max_index_size_mb is not None and estimated_size > max(0, max_index_size_mb) * 1024 * 1024:
+            results.append({
+                "definition": definition,
+                "hypothetical_name": names[0] if names else None,
+                "estimated_index_size_bytes": estimated_size,
+                "baseline_cost": baseline,
+                "estimated_cost": None,
+                "estimated_improvement_pct": None,
+                "meets_threshold": False,
+                "meets_size_limit": False,
+            })
+            continue
         estimated_cost = _plan_total_cost(plan)
         improvement = 100.0 * (baseline - estimated_cost) / max(baseline, 0.000001)
         results.append({
@@ -133,18 +152,65 @@ def _simulate_index_candidates(
             "hypothetical_name": names[0] if names else None,
             "baseline_cost": baseline,
             "estimated_cost": estimated_cost,
+            "estimated_index_size_bytes": estimated_size,
             "estimated_improvement_pct": round(improvement, 2),
             "meets_threshold": improvement >= min_improvement_pct,
+            "meets_size_limit": True,
         })
     return {
         "method": "hypopg",
         "simulated": len(results),
         "returned": sum(item["meets_threshold"] for item in results),
+        "skipped_due_to_time_budget": len(selected) - len(results),
         "min_improvement_pct": min_improvement_pct,
         "results": [item for item in results if item["meets_threshold"]],
         "evaluations": results,
         "note": "Each candidate was planned in isolation with a session-local HypoPG index; no index DDL was persisted.",
     }
+
+
+def _candidate_indexes_from_scans(
+    scans: list[dict[str, Any]], connect: Callable[[], Any], limit: int = 20
+) -> list[str]:
+    from psycopg2 import sql
+    from postgres_tools import _readonly
+
+    candidates: list[str] = []
+    seen: set[tuple[str, str, str]] = set()
+    with connect() as connection:
+        _readonly(connection)
+        with connection.cursor() as cursor:
+            for scan in scans:
+                schema = str(scan.get("schema") or "public")
+                table = str(scan.get("relation") or "")
+                expression = scan.get("filter")
+                if not table or not isinstance(expression, str):
+                    continue
+                expression = re.sub(r"'(?:''|[^'])*'", " ", expression)
+                mentioned = {first or second for first, second in re.findall(
+                    r'"((?:[^"]|"")*)"|\b([A-Za-z_][A-Za-z0-9_$]*)\b', expression
+                )}
+                cursor.execute(
+                    "SELECT a.attname FROM pg_attribute a "
+                    "JOIN pg_class c ON c.oid=a.attrelid "
+                    "JOIN pg_namespace n ON n.oid=c.relnamespace "
+                    "WHERE n.nspname=%s AND c.relname=%s AND a.attnum>0 AND NOT a.attisdropped",
+                    (schema, table),
+                )
+                columns = {str(row[0]) for row in cursor.fetchall()}
+                matched = [column for column in columns if column.casefold() in {item.replace('"', '').casefold() for item in mentioned}]
+                for column in sorted(matched):
+                    key = (schema, table, column)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    definition = sql.SQL("CREATE INDEX ON {}.{} ({})").format(
+                        sql.Identifier(schema), sql.Identifier(table), sql.Identifier(column)
+                    ).as_string(connection)
+                    candidates.append(definition)
+                    if len(candidates) >= limit:
+                        return candidates
+    return candidates
 
 
 def _quote_ident(value: str) -> str:
@@ -671,17 +737,62 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
 
     if name == "analyze_workload_indexes":
         limit = max(1, min(int(args.get("limit", 10)), 50))
+        method = args.get("method", "heuristic")
+        max_runtime = max(1, min(int(args.get("max_runtime_seconds", 30)), 300))
+        deadline = time.monotonic() + max_runtime
         result = _find_seq_scan_queries({
             "limit": limit,
             "candidates": min(300, max(limit * 3, limit)),
             "min_calls": 0,
             "explain_queries": True,
             "sort_by": args.get("sort_by", "total"),
-            "max_runtime_seconds": args.get("max_runtime_seconds", 30),
+            "max_runtime_seconds": max(1, max_runtime // 2) if method != "heuristic" else max_runtime,
         }, connect)
+        if method != "heuristic":
+            evaluations = []
+            dta_available = True
+            for item in result.get("sequential_scan_queries", []):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    item["index_candidates"] = []
+                    item["method"] = "hypopg"
+                    item["note"] = "DTA time budget reached before this query could be simulated."
+                    evaluations.append(item)
+                    continue
+                definitions = _candidate_indexes_from_scans(item.get("sequential_scans", []), connect, limit=10)
+                if not definitions:
+                    item["index_candidates"] = []
+                    item["method"] = "hypopg"
+                    evaluations.append(item)
+                    continue
+                try:
+                    simulation = _simulate_index_candidates(
+                        item["query"], definitions, connect, 0.0, len(definitions),
+                        max(1, int(remaining)), max(0, int(args.get("max_index_size_mb", 10000))),
+                    )
+                except RuntimeError as exc:
+                    if "HypoPG is not installed" not in str(exc):
+                        raise
+                    dta_available = False
+                    break
+                item["index_candidates"] = simulation["evaluations"]
+                item["time_budget_skips"] = simulation["skipped_due_to_time_budget"]
+                item["method"] = "hypopg"
+                evaluations.append(item)
+            if dta_available:
+                result["sequential_scan_queries"] = evaluations
+            else:
+                result["method"] = "heuristic"
+                result["dta_available"] = False
+                result["note"] = "HypoPG is not installed; workload candidates are returned as EXPLAIN-based scan findings."
+                return result
+            result["method"] = "hypopg"
+            result["dta_available"] = True
+            result["note"] = "Candidate indexes were simulated one at a time with HypoPG; no DDL was persisted."
+            return result
         result["method"] = "heuristic"
         result["dta_available"] = False
-        result["note"] = "Workload statements are screened with EXPLAIN estimates; HypoPG DTA is unavailable and no hypothetical or real indexes are created."
+        result["note"] = "Workload statements are screened with EXPLAIN estimates; no hypothetical or real indexes are created."
         return result
 
     if name == "index_tuning_report":
@@ -907,18 +1018,41 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
     if name in {"analyze_query_indexes", "recommend_indexes"}:
         queries = _query_list(args["queries"])
         method = args.get("method", "heuristic")
-        if method not in {"heuristic", None} and not args.get("fallback_heuristic", True):
-            raise NotImplementedError("HypoPG DTA index simulation is not available in this server")
+        allow_fallback = bool(args.get("fallback_heuristic", True))
+        max_runtime = max(1, min(int(args.get("max_runtime_seconds", 30)), 300))
         results = []
         for query in queries:
             plan = _explain(query, connect)
             summary = _plan_summary(plan)
-            candidates = []
-            for scan in summary["sequential_scans"]:
-                if scan.get("relation") and scan.get("filter"):
-                    candidates.append({"table": scan["relation"], "schema": scan.get("schema"), "filter": scan["filter"], "recommendation": "Review an index on the filtered columns; validate with a workload-specific plan before creating it."})
-            results.append({"query": query, "sequential_scans": summary["sequential_scans"], "candidate_indexes": candidates, "method": "heuristic"})
-        return {"results": results, "note": "Recommendations are plan-based heuristics; no indexes were created or simulated."}
+            scans = summary["sequential_scans"]
+            if method not in {"heuristic", None}:
+                definitions = _candidate_indexes_from_scans(scans, connect)
+                if definitions:
+                    try:
+                        simulation = _simulate_index_candidates(
+                            query, definitions, connect, 0.0, len(definitions), max_runtime,
+                            max(0, int(args.get("max_index_size_mb", 10000))),
+                        )
+                    except RuntimeError as exc:
+                        if not allow_fallback or "HypoPG is not installed" not in str(exc):
+                            raise
+                        simulation = None
+                    if simulation is not None:
+                        results.append({"query": query, "sequential_scans": scans,
+                                        "candidate_indexes": simulation["evaluations"],
+                                        "method": "hypopg", "time_budget_skips": simulation["skipped_due_to_time_budget"]})
+                        continue
+                elif not allow_fallback:
+                    raise RuntimeError("No safe single-column index candidates could be derived from the query plan")
+            candidates = [{"table": scan["relation"], "schema": scan.get("schema"),
+                           "filter": scan["filter"],
+                           "recommendation": "Review an index on the filtered columns; validate with the plan before creating it."}
+                          for scan in scans if scan.get("relation") and scan.get("filter")]
+            results.append({"query": query, "sequential_scans": scans,
+                            "candidate_indexes": candidates, "method": "heuristic"})
+        methods = sorted({item["method"] for item in results})
+        return {"results": results, "methods_used": methods,
+                "note": "HypoPG candidates are session-local simulations; heuristic fallback creates no indexes."}
 
     if name == "analyze_view_hierarchy":
         from postgres_tools import _readonly

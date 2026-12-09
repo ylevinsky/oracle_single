@@ -37,6 +37,42 @@ def _credentials(account: str) -> tuple[str, str] | None:
     return (user, password) if user and password else None
 
 
+def gmail_imap_accounts(_: dict[str, Any]) -> dict[str, Any]:
+    accounts: dict[str, str] = {}
+    raw = os.environ.get("GMAIL_IMAP_ACCOUNTS_JSON", "").strip()
+    if raw:
+        try:
+            configured = json.loads(raw)
+        except (TypeError, ValueError):
+            return {"available": False, "accounts": [],
+                    "reason": "GMAIL_IMAP_ACCOUNTS_JSON is not valid JSON"}
+        if not isinstance(configured, dict):
+            return {"available": False, "accounts": [],
+                    "reason": "GMAIL_IMAP_ACCOUNTS_JSON must be a JSON object"}
+        for account, row in configured.items():
+            if not isinstance(account, str) or not _ACCOUNT.fullmatch(account) or not isinstance(row, dict):
+                continue
+            email_address = str(row.get("user") or row.get("email") or "").strip()
+            has_password = bool(str(row.get("app_password") or row.get("password") or "").strip())
+            if email_address and has_password:
+                accounts[account] = email_address[:254]
+    for key, email_address in os.environ.items():
+        match = re.fullmatch(r"GMAIL_IMAP_([A-Z0-9_]+)_USER", key)
+        if not match:
+            continue
+        account = match.group(1).lower().replace("_", "-")
+        suffix = match.group(1)
+        password = os.environ.get(f"GMAIL_IMAP_{suffix}_APP_PASSWORD", "").strip()
+        if _ACCOUNT.fullmatch(account) and email_address.strip() and password:
+            accounts.setdefault(account, email_address.strip()[:254])
+    default_user = os.environ.get("GMAIL_IMAP_USER", "").strip()
+    if default_user and os.environ.get("GMAIL_IMAP_APP_PASSWORD", "").strip():
+        accounts.setdefault("default", default_user[:254])
+    rows = [{"account": key, "email": value} for key, value in sorted(accounts.items(), key=lambda item: item[0].casefold())]
+    return {"available": True, "count": len(rows), "accounts": rows,
+            "note": "Passwords and other credential values are never returned"}
+
+
 def gmail_imap_search(args: dict[str, Any]) -> dict[str, Any]:
     account = str(args.get("account") or "default").strip()
     if not _ACCOUNT.fullmatch(account):

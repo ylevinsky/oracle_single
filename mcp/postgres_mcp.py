@@ -142,6 +142,7 @@ _CORE_TOOLS = {
     "read_env0_deployment_output",
     "onepassword_service_account",
     "gmail_imap_search",
+    "gmail_imap_accounts",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -836,10 +837,11 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
 
         return {"onepassword_status": onepassword_status,
                 "onepassword_service_account": onepassword_service_account}[spec.name](args)
-    if spec.name == "gmail_imap_search":
-        from gmail_imap_tools import gmail_imap_search
+    if spec.name in {"gmail_imap_search", "gmail_imap_accounts"}:
+        from gmail_imap_tools import gmail_imap_accounts, gmail_imap_search
 
-        return gmail_imap_search(args)
+        return {"gmail_imap_search": gmail_imap_search,
+                "gmail_imap_accounts": gmail_imap_accounts}[spec.name](args)
     if spec.name == "list_gcp_old_network_arch_instances":
         from gcp_sql_tools import list_gcp_old_network_arch_instances
 

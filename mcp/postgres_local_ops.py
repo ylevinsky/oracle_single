@@ -72,7 +72,7 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
                     "connection_error":_sanitize_error(f"{type(exc).__name__}: {exc}")[:1000],
                     "note":"pg_ctl started the local cluster, but the saved connection probe still fails."}
 
-    if name == "run_pg_dumpall":
+    if name in {"run_pg_dumpall", "run_pg_cluster_backup"}:
         # Read the saved connection record locally; never put its password into
         # argv, diagnostics, or the returned result.
         repo_root=Path(__file__).resolve().parent.parent
@@ -101,7 +101,8 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
         except (TypeError,ValueError):
             raise RuntimeError("The selected PostgreSQL connection has an invalid port.") from None
         if not 1<=port<=65535: raise RuntimeError("The selected PostgreSQL connection has an invalid port.")
-        backup_root=os.environ.get("POSTGRES_COMMON_BACKUP_DIR")
+        backup_root=(args.get("resume_dir") if name == "run_pg_cluster_backup" and args.get("resume_dir")
+                     else os.environ.get("POSTGRES_COMMON_BACKUP_DIR"))
         if not backup_root:
             raise RuntimeError("Set POSTGRES_COMMON_BACKUP_DIR to enable cluster backups.")
         root=Path(backup_root).expanduser().resolve()

@@ -283,6 +283,7 @@ _POSTGRES_TOOLS = {
     "reset_query_stats",
     "pg_cluster_backup_status",
     "run_pg_dumpall",
+    "run_pg_cluster_backup",
     "ensure_local_postgres",
     "check_pg_dumpall_url_file",
     "vacuum_parallel",

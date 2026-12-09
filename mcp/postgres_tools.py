@@ -328,7 +328,7 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
                 "note":("TRUNCATE CASCADE follows all referencing foreign keys; row counts are planner estimates." if operation=="TRUNCATE" else
                         "DELETE includes ON DELETE CASCADE, SET NULL, and SET DEFAULT paths; descendant row counts depend on key values and cannot be inferred from catalog statistics." if operation=="DELETE" else
                         "DROP CASCADE removes dependent constraints and objects, not the referencing tables; this report lists referencing foreign-key constraints only.")}
-    if name in {"cancel_query", "terminate_backend", "reset_query_stats", "pg_cluster_backup_status", "check_pg_dumpall_url_file", "run_pg_dumpall", "ensure_local_postgres",
+    if name in {"cancel_query", "terminate_backend", "reset_query_stats", "pg_cluster_backup_status", "check_pg_dumpall_url_file", "run_pg_dumpall", "run_pg_cluster_backup", "ensure_local_postgres",
                 "vacuum_parallel", "initialize_join_analysis_schema", "track_query_execution"}:
         from postgres_local_ops import run as run_local_ops
 

@@ -589,3 +589,74 @@ def gmail_imap_prune_sender(args: dict[str, Any]) -> dict[str, Any]:
                 client.logout()
             except (imaplib.IMAP4.error, OSError):
                 pass
+
+
+def gmail_imap_restore_to_label(args: dict[str, Any]) -> dict[str, Any]:
+    account = str(args.get("account") or "default").strip()
+    if not _ACCOUNT.fullmatch(account):
+        raise ValueError("account contains unsupported characters")
+    sender = str(args.get("sender") or "").strip().casefold()
+    if len(sender) > 254 or not re.fullmatch(r"(?:[a-z0-9][a-z0-9._%+-]{0,63}@)?[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", sender):
+        raise ValueError("sender must be an email address or domain name")
+    label = str(args.get("label") or "").strip()
+    if not label or len(label) > 100 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _./-]*", label):
+        raise ValueError("label must be 1 to 100 safe ASCII characters")
+    confirm = bool(args.get("confirm", False))
+    credentials = _credentials(account)
+    if credentials is None:
+        return {"available": False, "account": account,
+                "reason": "Configure this account with GMAIL_IMAP_ACCOUNTS_JSON or GMAIL_IMAP_USER and GMAIL_IMAP_APP_PASSWORD"}
+    mailbox = "[Gmail]/Trash"
+    client: imaplib.IMAP4_SSL | None = None
+    try:
+        client = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=25)
+        client.login(*credentials)
+        status, _ = client.select(mailbox, readonly=not confirm)
+        if status != "OK":
+            return {"available": False, "account": account,
+                    "reason": "Gmail could not select the Trash mailbox"}
+        query = f"from:{sender}"
+        escaped = query.replace("\\", "\\\\").replace('"', '\\"')
+        status, data = client.uid("SEARCH", None, "X-GM-RAW", f'"{escaped}"')
+        if status != "OK" or not data or not isinstance(data[0], bytes):
+            return {"available": False, "account": account,
+                    "reason": "Gmail Trash sender search failed"}
+        uids = data[0].split()
+        if not confirm:
+            return {"available": True, "account": account, "mailbox": mailbox,
+                    "sender": sender, "label": label, "matched_count": len(uids),
+                    "preview_uids": [value.decode("ascii", errors="replace") for value in uids[:100]],
+                    "truncated": len(uids) > 100, "changed": False,
+                    "message": "Preview only; set confirm=true to restore matches and apply the label"}
+        if len(uids) > 500:
+            return {"available": False, "account": account, "mailbox": mailbox,
+                    "sender": sender, "label": label, "matched_count": len(uids),
+                    "changed": False, "reason": "More than 500 messages matched; narrow the sender"}
+        if not uids:
+            return {"available": True, "account": account, "mailbox": mailbox,
+                    "sender": sender, "label": label, "matched_count": 0, "changed": False}
+        uid_set = b",".join(uids).decode("ascii")
+        quoted_label = '"' + label.replace('"', '\\"') + '"'
+        status, _ = client.uid("STORE", uid_set, "+X-GM-LABELS.SILENT", f"({quoted_label})")
+        if status != "OK":
+            return {"available": False, "account": account, "matched_count": len(uids),
+                    "changed": False, "reason": "Gmail could not apply the requested label"}
+        status, _ = client.uid("STORE", uid_set, "-X-GM-LABELS.SILENT", "(\\Trash)")
+        if status != "OK":
+            return {"available": False, "account": account, "matched_count": len(uids),
+                    "changed": False, "reason": "Gmail could not remove the Trash label"}
+        return {"available": True, "account": account, "mailbox": mailbox,
+                "sender": sender, "label": label, "matched_count": len(uids),
+                "changed_count": len(uids), "changed": True, "action": "restored_and_labeled"}
+    except imaplib.IMAP4.error:
+        return {"available": False, "account": account,
+                "reason": "Gmail IMAP authentication or request failed; response details suppressed"}
+    except (OSError, TimeoutError, ValueError):
+        return {"available": False, "account": account,
+                "reason": "Gmail IMAP connection or response failed"}
+    finally:
+        if client is not None:
+            try:
+                client.logout()
+            except (imaplib.IMAP4.error, OSError):
+                pass

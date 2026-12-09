@@ -159,6 +159,7 @@ _CORE_TOOLS = {
     "slack_cli_login",
     "llm_gateway_models",
     "llm_gateway_probe_model",
+    "llm_gateway_usage",
     "list_merged_undeployed_prs",
     "list_approved_unmerged_or_unapplied_prs",
     "open_gcloud_login_terminal",
@@ -1064,11 +1065,12 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from slack_cli_login_tools import slack_cli_login
 
         return slack_cli_login(args)
-    if spec.name == "llm_gateway_models":
-        from llm_gateway_tools import llm_gateway_models, llm_gateway_probe_model
+    if spec.name in {"llm_gateway_models", "llm_gateway_probe_model", "llm_gateway_usage"}:
+        from llm_gateway_tools import llm_gateway_models, llm_gateway_probe_model, llm_gateway_usage
 
         return {"llm_gateway_models": llm_gateway_models,
-                "llm_gateway_probe_model": llm_gateway_probe_model}[spec.name](args)
+                "llm_gateway_probe_model": llm_gateway_probe_model,
+                "llm_gateway_usage": llm_gateway_usage}[spec.name](args)
     if spec.name == "open_gcloud_login_terminal":
         from gcloud_terminal_tools import open_gcloud_login_terminal
 

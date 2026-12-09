@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import os
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
@@ -164,3 +166,84 @@ def _response_preview(data: Any, protocol: str) -> str | None:
         if isinstance(message, dict) and isinstance(message.get("content"), str):
             return message["content"][:500]
     return None
+
+
+def llm_gateway_usage(args: dict[str, Any]) -> dict[str, Any]:
+    days = args.get("days", 7)
+    top_models = args.get("top_models", 10)
+    include_daily = args.get("include_daily", True)
+    include_raw = args.get("include_raw", False)
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 90:
+        raise ValueError("days must be an integer from 1 through 90")
+    if isinstance(top_models, bool) or not isinstance(top_models, int) or not 1 <= top_models <= 100:
+        raise ValueError("top_models must be an integer from 1 through 100")
+    if not isinstance(include_daily, bool) or not isinstance(include_raw, bool):
+        raise ValueError("include_daily and include_raw must be booleans")
+    base_url = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").strip().rstrip("/")
+    token = (os.environ.get("OPENAI_ADMIN_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
+    if not token:
+        return {"available": False,
+                "reason": "Set OPENAI_ADMIN_KEY or OPENAI_API_KEY to read gateway usage"}
+    if not base_url or len(base_url) > 2048 or any(ord(ch) < 32 for ch in base_url):
+        raise ValueError("OPENAI_BASE_URL must be a valid gateway base URL")
+    now = datetime.now(timezone.utc)
+    start = now - timedelta(days=days)
+    query = urlencode({"start_time": int(start.timestamp()), "end_time": int(now.timestamp()),
+                       "bucket_width": "1d", "limit": min(100, days + 1), "group_by": "model"})
+    request = Request(base_url + "/organization/usage/completions?" + query,
+                      headers={"Authorization": f"Bearer {token}", "Accept": "application/json",
+                               "User-Agent": "postgres-common-mcp/1"})
+    try:
+        with urlopen(request, timeout=30) as response:
+            raw = response.read(4 * 1024 * 1024 + 1)
+    except HTTPError as exc:
+        return {"available": False, "status_code": exc.code,
+                "reason": "Model gateway rejected the usage request"}
+    except (URLError, TimeoutError, OSError) as exc:
+        return {"available": False, "reason": f"Model gateway usage request failed ({type(exc).__name__})"}
+    if len(raw) > 4 * 1024 * 1024:
+        return {"available": False, "reason": "Model gateway usage response exceeded 4 MiB"}
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        return {"available": False, "reason": "Model gateway returned invalid usage JSON"}
+    buckets = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(buckets, list):
+        return {"available": False, "reason": "Usage response did not contain a data list"}
+    totals: dict[str, dict[str, int]] = {}
+    daily: list[dict[str, Any]] = []
+    for bucket in buckets:
+        if not isinstance(bucket, dict):
+            continue
+        start_time = bucket.get("start_time", 0)
+        day = datetime.fromtimestamp(int(start_time), timezone.utc).date().isoformat()
+        bucket_results = bucket.get("results") if isinstance(bucket.get("results"), list) else []
+        day_total = {"date": day, "requests": 0, "input_tokens": 0, "output_tokens": 0}
+        for row in bucket_results:
+            if not isinstance(row, dict):
+                continue
+            model = str(row.get("model") or "unknown")[:256]
+            numeric = {}
+            for field in ("num_model_requests", "input_tokens", "output_tokens"):
+                value = row.get(field, 0)
+                numeric[field] = int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+            entry = totals.setdefault(model, {"requests": 0, "input_tokens": 0, "output_tokens": 0})
+            entry["requests"] += numeric["num_model_requests"]
+            entry["input_tokens"] += numeric["input_tokens"]
+            entry["output_tokens"] += numeric["output_tokens"]
+            day_total["requests"] += numeric["num_model_requests"]
+            day_total["input_tokens"] += numeric["input_tokens"]
+            day_total["output_tokens"] += numeric["output_tokens"]
+        if include_daily:
+            daily.append(day_total)
+    models = [{"model": model, **usage} for model, usage in totals.items()]
+    models.sort(key=lambda row: (row["requests"], row["input_tokens"] + row["output_tokens"]), reverse=True)
+    result: dict[str, Any] = {"available": True, "start_time": start.isoformat(),
+                              "end_time": now.isoformat(), "days": days,
+                              "models": models[:top_models], "model_count": len(models),
+                              "models_truncated": len(models) > top_models}
+    if include_daily:
+        result["daily"] = sorted(daily, key=lambda row: row["date"])
+    if include_raw:
+        result["raw_buckets"] = buckets[:100]
+    return result

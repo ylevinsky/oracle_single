@@ -151,7 +151,7 @@
 
 ## exp-add_global_hook_and_rule
 
-Показує в Терміналі macOS точний вміст `hook_text` і `rule_text` та запитує дозвіл додати саме цей текст.
+Показує в Терміналі macOS точний вміст `hook_text` і `rule_text` та запитує дозвіл додати саме цей текст. Якщо задано `remove_hook_command`, режим додавання не використовується: видаляється лише один точний збіг після попереднього перегляду й підтвердження.
 
 <details><summary>Схема вхідних даних</summary>
 
@@ -195,7 +195,8 @@
       "pattern": "^[0-9a-f]{32}$"
     },
     "remove_hook_command": {
-      "type": "string"
+      "type": "string",
+      "description": "Exact existing command to remove; the value must match a single hook entry."
     },
     "confirm": {
       "type": "boolean",

@@ -67,6 +67,7 @@ _CORE_TOOLS = {
     "bonsai_slack_last",
     "enable_aws_shared_cache_redis",
     "enable_aws_catalog_cache",
+    "repair_hermes_skill_index",
     "sync_tool_docs",
     "aws_knowledge_call",
     "aws_knowledge_get_regional_availability",
@@ -952,6 +953,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from shared_cache_tools import enable_aws_catalog_cache
 
         return enable_aws_catalog_cache(args)
+    if spec.name == "repair_hermes_skill_index":
+        from hermes_skill_index_tools import repair_hermes_skill_index
+
+        return repair_hermes_skill_index(args)
     if spec.name == "sync_tool_docs":
         from tool_docs_sync import sync_tool_docs
 

@@ -321,9 +321,10 @@ is optional. RAG reads and writes use the same tenant ID. Graph queries also
 require tenant filters; `session_graph_query` uses the configured
 `POSTGRES_COMMON_SESSION_ID` or a `session_id` argument.
 
-Apply all five database migrations in order using [the schema guide](sql/README.md)
+Apply all six database migrations in order using [the schema guide](sql/README.md)
 before using the RAG, graph, and session-memory tools. Apply the fifth migration
-before calling `performance_baseline`. The server does not execute DDL
+before calling `performance_baseline` and the sixth before calling
+`analyze_explain_plan` with `store_in_db=true`. The server does not execute DDL
 automatically. Failure recording redacts common token, password, and
 credential patterns before storing error text.
 

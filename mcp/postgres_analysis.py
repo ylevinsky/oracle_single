@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -1180,7 +1181,23 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
 
     if name == "analyze_explain_plan":
         plan = _parse_plan(args["plan_json"])
-        return {"query": args["query"], "analysis": _plan_summary(plan), "stored": False, "note": "Plan storage is not configured; the supplied plan was analyzed in memory."}
+        analysis = _plan_summary(plan)
+        result = {"query": args["query"], "analysis": analysis, "stored": False}
+        if args.get("store_in_db", True):
+            query = str(args["query"])
+            query_hash = hashlib.sha256(query.encode("utf-8")).hexdigest()
+            with connect() as connection, connection.cursor() as cursor:
+                cursor.execute(
+                    "INSERT INTO public.explain_plan_history "
+                    "(query_hash,query_text,plan_json,analysis_json) "
+                    "VALUES (%s,%s,%s::jsonb,%s::jsonb) RETURNING plan_id,captured_at",
+                    (query_hash, query, json.dumps(plan, ensure_ascii=False),
+                     json.dumps(analysis, ensure_ascii=False, default=str)),
+                )
+                plan_id, captured_at = cursor.fetchone()
+            result.update({"stored": True, "plan_id": plan_id,
+                           "captured_at": captured_at.isoformat() if hasattr(captured_at, "isoformat") else str(captured_at)})
+        return result
 
     if name in {"analyze_query_joins", "execute_explain"}:
         query = args.get("query") or args.get("sql")

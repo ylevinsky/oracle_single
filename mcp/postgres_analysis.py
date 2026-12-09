@@ -572,6 +572,13 @@ def _performance_advisor(args: dict[str, Any], connect: Callable[[], Any]) -> di
     from postgres_tools import run as run_postgres_tool
 
     requested = args.get("sections") or ["health", "system", "performance", "extensions", "activity", "vacuum", "bloat", "indexes"]
+    if not isinstance(requested, list) or any(not isinstance(section, str) for section in requested):
+        raise ValueError("sections must be an array of section names")
+    allowed_sections = {"health", "system", "performance", "extensions", "activity", "vacuum", "bloat", "indexes"}
+    unsupported = sorted(set(requested) - allowed_sections)
+    if unsupported:
+        raise ValueError(f"unsupported section(s): {', '.join(unsupported)}; choose from {', '.join(sorted(allowed_sections))}")
+    requested = list(dict.fromkeys(requested))
     top_n = max(1, min(int(args.get("topN", 5)), 50))
     schema = args.get("schema", "public")
     handlers = {

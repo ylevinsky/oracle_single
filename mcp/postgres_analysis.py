@@ -1238,9 +1238,49 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
         return {"query": query, "plan": plan, "analysis": analysis, "analyze": analyze, "format": output_format}
 
     if name == "query_plan_compare":
-        plans = [_explain(args[key], connect, bool(args.get("analyze", False))) for key in ("query1", "query2")]
+        queries = [str(args[key]).strip() for key in ("query1", "query2")]
+        if any(not query for query in queries):
+            raise ValueError("query1 and query2 must not be empty")
+        analyze = bool(args.get("analyze", False))
+        plans = [_explain(query, connect, analyze) for query in queries]
         summaries = [_plan_summary(plan) for plan in plans]
-        result = {"analyses": summaries, "same_node_types": [x["node_type"] for x in summaries[0]["nodes"]] == [x["node_type"] for x in summaries[1]["nodes"]]}
+        envelopes = [plan[0] if isinstance(plan, list) and plan else plan for plan in plans]
+        plan_roots = [item.get("Plan", {}) if isinstance(item, dict) else {} for item in envelopes]
+        metrics = []
+        for envelope, root in zip(envelopes, plan_roots):
+            metrics.append({
+                "total_cost": root.get("Total Cost"),
+                "estimated_rows": root.get("Plan Rows"),
+                "execution_time_ms": envelope.get("Execution Time") if isinstance(envelope, dict) else None,
+                "planning_time_ms": envelope.get("Planning Time") if isinstance(envelope, dict) else None,
+            })
+        metric_deltas = {}
+        for key in ("total_cost", "estimated_rows", "execution_time_ms", "planning_time_ms"):
+            before, after = metrics[0][key], metrics[1][key]
+            delta = float(after) - float(before) if before is not None and after is not None else None
+            metric_deltas[key] = {
+                "query1": before,
+                "query2": after,
+                "delta_query2_minus_query1": round(delta, 3) if delta is not None else None,
+                "percent_change": round(100 * delta / float(before), 2) if delta is not None and float(before) != 0 else None,
+            }
+        node_type_counts = {}
+        for index, summary in enumerate(summaries):
+            for node in summary["nodes"]:
+                node_type_counts.setdefault(str(node["node_type"]), [0, 0])[index] += 1
+        counts = {
+            node_type: {"query1": values[0], "query2": values[1], "delta_query2_minus_query1": values[1] - values[0]}
+            for node_type, values in sorted(node_type_counts.items())
+        }
+        node_types = [[node["node_type"] for node in summary["nodes"]] for summary in summaries]
+        result = {
+            "analyses": summaries,
+            "metrics": metrics,
+            "metric_comparison": metric_deltas,
+            "node_type_counts": counts,
+            "same_node_types": node_types[0] == node_types[1],
+            "analyze": analyze,
+        }
         if not args.get("compact", False):
             result["plans"] = plans
         return result

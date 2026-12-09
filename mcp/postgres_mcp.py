@@ -86,6 +86,7 @@ _CORE_TOOLS = {
     "artifact_cli",
     "odp_slides",
     "fix_env0_snapshot_destroy_failure",
+    "ssm_run_shell_on_instance",
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
     "test_valkey_auth",
@@ -743,6 +744,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from env0_snapshot_repair_tools import fix_env0_snapshot_destroy_failure
 
         return fix_env0_snapshot_destroy_failure(args)
+    if spec.name == "ssm_run_shell_on_instance":
+        from ssm_shell_tools import ssm_run_shell_on_instance
+
+        return ssm_run_shell_on_instance(args)
     if spec.name == "cleanup_e2e_azure_staging_servers":
         from azure_staging_tools import cleanup_e2e_azure_staging_servers
 

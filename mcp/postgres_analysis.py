@@ -1357,15 +1357,61 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
 
     if name == "capacity_planning":
         projection_days = max(1, min(int(args.get("projection_days", 30)), 3650))
-        query = """SELECT current_database() AS database,pg_database_size(current_database()) AS current_size_bytes,
-                          stats_reset,stats_reset AS growth_observation_start,NULL::numeric AS daily_growth_bytes,
-                          NULL::numeric AS projected_size_bytes,NULL::text AS projection_status
-                   FROM pg_stat_database WHERE datname=current_database()"""
-        result = _simple_query(query, (), connect, 1, "capacity")
-        result["projection_days"] = projection_days
-        result["projection_status"] = "unavailable_without_time_series_samples"
-        result["note"] = "PostgreSQL cumulative statistics do not provide historical database-size samples; only current size is reported."
-        return result
+        with connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT current_database() AS database,pg_database_size(current_database()) AS current_size_bytes,"
+                    "stats_reset,(to_regclass('public.database_size_history') IS NOT NULL) AS history_enabled "
+                    "FROM pg_stat_database WHERE datname=current_database()"
+                )
+                current = cursor.fetchone()
+                if not current:
+                    return {"projection_days": projection_days, "projection_status": "database_stats_unavailable"}
+                database, current_size, stats_reset, history_enabled = current
+                result = {
+                    "database": database,
+                    "current_size_bytes": int(current_size),
+                    "stats_reset": stats_reset,
+                    "projection_days": projection_days,
+                    "daily_growth_bytes": None,
+                    "projected_size_bytes": None,
+                    "growth_observation_start": None,
+                    "growth_observation_end": None,
+                    "projection_status": "history_migration_required" if not history_enabled else "insufficient_history",
+                }
+                if not history_enabled:
+                    result["note"] = "Apply mcp/sql/007_database_size_history.sql; this tool records one database-size sample per day and projects after two distinct days are available."
+                    return result
+                cursor.execute(
+                    "INSERT INTO public.database_size_history(database_name,sampled_on,size_bytes) "
+                    "VALUES (%s,current_date,%s) ON CONFLICT (database_name,sampled_on) "
+                    "DO UPDATE SET size_bytes=EXCLUDED.size_bytes,captured_at=now()",
+                    (database, int(current_size)),
+                )
+                cursor.execute(
+                    "SELECT sampled_on,size_bytes FROM public.database_size_history "
+                    "WHERE database_name=%s ORDER BY sampled_on ASC LIMIT 1",
+                    (database,),
+                )
+                first = cursor.fetchone()
+                cursor.execute(
+                    "SELECT sampled_on,size_bytes FROM public.database_size_history "
+                    "WHERE database_name=%s ORDER BY sampled_on DESC LIMIT 1",
+                    (database,),
+                )
+                latest = cursor.fetchone()
+                if first and latest:
+                    result["growth_observation_start"] = first[0]
+                    result["growth_observation_end"] = latest[0]
+                    elapsed_days = (latest[0] - first[0]).days
+                    if elapsed_days > 0:
+                        daily_growth = (int(latest[1]) - int(first[1])) / elapsed_days
+                        projected_size = int(current_size) + daily_growth * projection_days
+                        result["daily_growth_bytes"] = round(daily_growth, 2)
+                        result["projected_size_bytes"] = max(0, int(round(projected_size)))
+                        result["projection_status"] = "ok" if projected_size >= 0 else "net_shrinkage_exceeds_current_size"
+                result["note"] = "Linear projection from the first and latest daily samples; database size can shrink, and the trend is not a capacity guarantee."
+                return result
 
     if name == "topological_sort":
         return _topological_sort(args, connect)

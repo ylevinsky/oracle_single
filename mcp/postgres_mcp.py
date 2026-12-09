@@ -81,6 +81,7 @@ _CORE_TOOLS = {
     "run_support_workflow",
     "restart_e2e_from_teardown",
     "run_aws_staging_e2e_cleanup",
+    "github_app_private_key",
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
     "test_valkey_auth",
@@ -718,6 +719,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from aws_staging_cleanup_tools import run_aws_staging_e2e_cleanup
 
         return run_aws_staging_e2e_cleanup(args)
+    if spec.name == "github_app_private_key":
+        from github_app_key_tools import github_app_private_key
+
+        return github_app_private_key(args)
     if spec.name == "cleanup_e2e_azure_staging_servers":
         from azure_staging_tools import cleanup_e2e_azure_staging_servers
 

@@ -1024,8 +1024,8 @@ def _vacuum_and_bloat(name: str, args: dict[str, Any], connect: Callable[[], Any
     table_name = args.get("table")
     limit = max(1, min(int(args.get("limit", 30)), 500))
     min_dead_pct = max(0.0, min(float(args.get("min_dead_pct", 0)), 100.0))
-    if name == "analyze_bloat" and args.get("use_pgstattuple"):
-        raise NotImplementedError("pgstattuple sampling is not enabled; the server returns catalog-based dead-tuple estimates")
+    use_pgstattuple = name == "analyze_bloat" and bool(args.get("use_pgstattuple", False))
+    max_detail_bytes = max(0, int(args.get("max_detail_bytes", 268435456)))
     with connect() as connection:
         _readonly(connection)
         with connection.cursor() as cursor:
@@ -1042,6 +1042,69 @@ def _vacuum_and_bloat(name: str, args: dict[str, Any], connect: Callable[[], Any
             )
             rows, _ = _rows(cursor, limit)
     if name == "analyze_bloat":
+        if use_pgstattuple:
+            physical_budget_used = 0
+            with connect() as connection:
+                _readonly(connection)
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace "
+                        "WHERE e.extname='pgstattuple'"
+                    )
+                    extension = cursor.fetchone()
+                    if extension:
+                        extension_schema = str(extension[0])
+                        scan_order = sorted(
+                            enumerate(rows),
+                            key=lambda pair: (int(pair[1].get("total_bytes") or 0), pair[0]),
+                        )
+                        for index, row in scan_order:
+                            table_bytes = int(row.get("total_bytes") or 0)
+                            if table_bytes > max_detail_bytes - physical_budget_used:
+                                row["physical_measurement_status"] = "skipped_over_max_detail_bytes"
+                                continue
+                            relation = sql.SQL("{}.{}").format(
+                                sql.Identifier(str(row["schema"])), sql.Identifier(str(row["table"]))
+                            ).as_string(connection)
+                            try:
+                                cursor.execute("SAVEPOINT pgstattuple_measure")
+                                cursor.execute(
+                                    sql.SQL("SELECT * FROM {}.pgstattuple(%s::regclass)").format(
+                                        sql.Identifier(extension_schema)
+                                    ),
+                                    (relation,),
+                                )
+                                values = cursor.fetchone()
+                                columns = [item.name for item in cursor.description]
+                                row["physical_bloat"] = dict(zip(columns, values)) if values else None
+                                row["physical_measurement_status"] = "measured" if values else "no_result"
+                                physical_budget_used += table_bytes
+                                cursor.execute("RELEASE SAVEPOINT pgstattuple_measure")
+                            except psycopg2.Error as exc:
+                                cursor.execute("ROLLBACK TO SAVEPOINT pgstattuple_measure")
+                                cursor.execute("RELEASE SAVEPOINT pgstattuple_measure")
+                                row["physical_measurement_status"] = "measurement_error"
+                                row["physical_measurement_error"] = str(exc).splitlines()[0][:300]
+                    else:
+                        for row in rows:
+                            row["physical_measurement_status"] = "pgstattuple_not_installed"
+            def dead_ratio(row: dict[str, Any]) -> float:
+                value = (
+                    (row.get("physical_bloat") or {}).get("dead_tuple_percent")
+                    if row.get("physical_measurement_status") == "measured"
+                    else row.get("dead_tuple_percent")
+                )
+                return float(value or 0)
+
+            rows = [row for row in rows if dead_ratio(row) >= min_dead_pct]
+            return {
+                "tables": rows,
+                "method": "pgstattuple where measured; catalog dead-tuple estimates for skipped tables",
+                "pgstattuple_available": bool(extension),
+                "physical_scan_budget_bytes": max_detail_bytes,
+                "physical_scan_bytes": physical_budget_used,
+                "note": "pgstattuple scans are bounded by max_detail_bytes across the selected tables; skipped or failed measurements retain catalog-based estimates.",
+            }
         rows = [row for row in rows if row["dead_tuple_percent"] is not None and float(row["dead_tuple_percent"]) >= min_dead_pct]
         return {"tables": rows, "method": "catalog-based dead-tuple estimate; not a physical free-space measurement"}
     if name == "bloat_check":

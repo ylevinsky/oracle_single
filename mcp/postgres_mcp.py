@@ -85,6 +85,7 @@ _CORE_TOOLS = {
     "set_db_info_hostname_password",
     "artifact_cli",
     "odp_slides",
+    "fix_env0_snapshot_destroy_failure",
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
     "test_valkey_auth",
@@ -738,6 +739,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from odp_slides_tools import odp_slides
 
         return odp_slides(args)
+    if spec.name == "fix_env0_snapshot_destroy_failure":
+        from env0_snapshot_repair_tools import fix_env0_snapshot_destroy_failure
+
+        return fix_env0_snapshot_destroy_failure(args)
     if spec.name == "cleanup_e2e_azure_staging_servers":
         from azure_staging_tools import cleanup_e2e_azure_staging_servers
 

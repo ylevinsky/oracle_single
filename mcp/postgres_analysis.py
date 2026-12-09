@@ -571,7 +571,9 @@ def _database_performance_report(args: dict[str, Any], connect: Callable[[], Any
 def _performance_advisor(args: dict[str, Any], connect: Callable[[], Any]) -> dict[str, Any]:
     from postgres_tools import run as run_postgres_tool
 
-    requested = args.get("sections") or ["health", "system", "performance", "extensions", "activity", "vacuum", "bloat", "indexes"]
+    requested = args.get("sections")
+    if requested is None:
+        requested = ["health", "system", "performance", "extensions", "activity", "vacuum", "bloat", "indexes"]
     if not isinstance(requested, list) or any(not isinstance(section, str) for section in requested):
         raise ValueError("sections must be an array of section names")
     allowed_sections = {"health", "system", "performance", "extensions", "activity", "vacuum", "bloat", "indexes"}

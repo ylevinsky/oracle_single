@@ -68,3 +68,33 @@ def comment_jira_issue(args: dict[str, Any]) -> dict[str, Any]:
 
     comment_id = result.get("id") if isinstance(result, dict) else None
     return {"issue_key": issue_key, "comment_added": True, "comment_id": str(comment_id) if comment_id is not None else None}
+
+
+def link_azure_support_case_to_jira(args: dict[str, Any]) -> dict[str, Any]:
+    issue_key = str(args.get("jira_issue_key") or "").strip()
+    ticket_id = str(args.get("support_ticket_id") or "").strip()
+    if not _ISSUE_KEY.fullmatch(issue_key):
+        raise ValueError("jira_issue_key must be a Jira project key followed by a number")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", ticket_id):
+        raise ValueError("support_ticket_id contains unsupported characters")
+    fields = (("Title", "title"), ("Subscription", "subscription"),
+              ("Ticket", "ticket_name"), ("Resource", "resource"))
+    lines = [f"Azure Support ticket: {ticket_id}"]
+    for label, key in fields:
+        value = str(args.get(key) or "").strip()
+        if len(value) > 512 or any(ord(char) < 32 and char not in "\t" for char in value):
+            raise ValueError(f"{key} must be at most 512 printable characters")
+        if value:
+            lines.append(f"{label}: {value}")
+    body = "\n".join(lines)
+    dry_run = bool(args.get("dry_run", True))
+    if dry_run:
+        return {"issue_key": issue_key, "support_ticket_id": ticket_id,
+                "dry_run": True, "comment_added": False, "preview": body,
+                "message": "Preview only; pass dry_run=false and confirm=true to add this Jira comment."}
+    if not args.get("confirm", False):
+        raise ValueError("confirm=true is required when dry_run=false")
+    result = comment_jira_issue({"issue_key": issue_key, "body": body,
+                                 "jira_email": args.get("jira_email"),
+                                 "dry_run": False, "confirm": True})
+    return {"support_ticket_id": ticket_id, **result}

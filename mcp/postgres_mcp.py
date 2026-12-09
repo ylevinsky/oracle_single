@@ -132,6 +132,7 @@ _CORE_TOOLS = {
     "open_macos_app",
     "request_aws_service_quota_increase",
     "list_e2e_staging_instances",
+    "link_azure_support_case_to_jira",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -830,6 +831,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from staging_inventory_tools import list_e2e_staging_instances
 
         return list_e2e_staging_instances(args)
+    if spec.name == "link_azure_support_case_to_jira":
+        from jira_tools import link_azure_support_case_to_jira
+
+        return link_azure_support_case_to_jira(args)
     if spec.name == "capture_azure_flexible_primary_flags":
         from azure_tools import capture_azure_flexible_primary_flags
 

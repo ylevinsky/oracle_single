@@ -191,6 +191,8 @@ _CORE_TOOLS = {
     "set_gui_login_env",
     "upgrade_vscode",
     "add_global_hook_and_rule",
+    "analyze_parallel_remote",
+    "analyze_parallel_remote_status",
     "sync_profile_skills",
     "audit_global_config",
     "audit_agent_guardrails",
@@ -709,6 +711,11 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from global_hook_rule_tools import add_global_hook_and_rule
 
         return add_global_hook_and_rule(args)
+    if spec.name in {"analyze_parallel_remote", "analyze_parallel_remote_status"}:
+        from analyze_parallel_remote_tools import analyze_parallel_remote, analyze_parallel_remote_status
+
+        return {"analyze_parallel_remote": analyze_parallel_remote,
+                "analyze_parallel_remote_status": analyze_parallel_remote_status}[spec.name](args)
     if spec.name == "sync_profile_skills":
         from skill_tools import sync_profile_skills
 

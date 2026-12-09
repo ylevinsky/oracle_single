@@ -133,6 +133,7 @@ _CORE_TOOLS = {
     "request_aws_service_quota_increase",
     "list_e2e_staging_instances",
     "link_azure_support_case_to_jira",
+    "open_slack_cli_login_terminal",
     "get_env0_deployment_actor",
     "fix_brew_path_shadow",
     "inspect_mcp_processes",
@@ -835,6 +836,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from jira_tools import link_azure_support_case_to_jira
 
         return link_azure_support_case_to_jira(args)
+    if spec.name == "open_slack_cli_login_terminal":
+        from slack_cli_terminal_tools import open_slack_cli_login_terminal
+
+        return open_slack_cli_login_terminal(args)
     if spec.name == "capture_azure_flexible_primary_flags":
         from azure_tools import capture_azure_flexible_primary_flags
 

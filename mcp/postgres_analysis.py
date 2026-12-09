@@ -944,7 +944,7 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
         return result
 
     if name == "index_tuning_report":
-        from postgres_tools import run as run_postgres_tool
+        from postgres_tools import _simple_query, run as run_postgres_tool
 
         schema = args.get("schema", "public")
         statement_limit = max(1, min(int(args.get("statement_limit", 100)), 1000))
@@ -964,6 +964,23 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
             item for item in recommendations
             if not any(known in str(item.get("ddl", "")).casefold() for known in known_indexes)
         ][:recommendation_limit]
+        partitioning_strategies = []
+        if recommendation_limit:
+            table_inventory = _simple_query(
+                "SELECT n.nspname AS schema,c.relname AS table,pg_total_relation_size(c.oid) AS table_bytes "
+                "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                "WHERE c.relkind IN ('r','p') AND n.nspname=%s AND pg_total_relation_size(c.oid)>=%s "
+                "ORDER BY pg_total_relation_size(c.oid) DESC,greatest(c.reltuples,0) DESC LIMIT %s",
+                (schema, min_bytes, min(30, recommendation_limit)), connect,
+                min(30, recommendation_limit), "tables",
+            )
+            for table_row in table_inventory.get("tables", []):
+                strategy = run_postgres_tool(
+                    "partition_strategy_suggest",
+                    {"schema": table_row["schema"], "table": table_row["table"]}, connect,
+                )
+                if strategy.get("size_threshold_met") or strategy.get("already_partitioned"):
+                    partitioning_strategies.append(strategy)
         simulations = []
         dta_available: bool | None = None
         dta_deadline = time.monotonic() + 30
@@ -987,6 +1004,7 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
             simulations.append({"queryid": item.get("queryid"), "query": item["query"], **simulation})
         return {"schema": schema, "index_usage": index_use, "sequential_scan_queries": query_candidates,
                 "hypopg_simulations": simulations, "hypopg_available": dta_available,
+                "partitioning_strategies": partitioning_strategies,
                 "recommendations": suggestions, "known_new_indexes": args.get("known_new_indexes", []),
                 "range_days": range_days, "target": args.get("target"),
                 "note": "Catalog statistics are cumulative; pg_stat_statements has no per-query timestamps for a true historical range. HypoPG candidates are session-local and no index DDL is persisted."}

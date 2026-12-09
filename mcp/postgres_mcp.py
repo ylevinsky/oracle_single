@@ -78,6 +78,7 @@ _CORE_TOOLS = {
     "encrypt_config_binary_from_file",
     "upload_config_service_config_binary",
     "plan_azure_e2e_destroy_sequence",
+    "run_pr_unapproved",
     "sync_tool_docs",
     "aws_knowledge_call",
     "aws_knowledge_get_regional_availability",
@@ -688,6 +689,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from azure_staging_tools import plan_azure_e2e_destroy_sequence
 
         return plan_azure_e2e_destroy_sequence(args)
+    if spec.name == "run_pr_unapproved":
+        from pr_automation_tools import run_pr_unapproved
+
+        return run_pr_unapproved(args)
     if spec.name == "align_azure_e2e_source_params":
         from azure_staging_tools import align_azure_e2e_source_params
 

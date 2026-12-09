@@ -202,6 +202,7 @@ _CORE_TOOLS = {
     "super_mcp_package",
     "connect_hermes_expert_mcp",
     "disconnect_hermes_default_mcp",
+    "run_mcp_weekly_sync",
     "sync_profile_skills",
     "audit_global_config",
     "audit_agent_guardrails",
@@ -755,6 +756,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from hermes_mcp_profile_tools import disconnect_hermes_default_mcp
 
         return disconnect_hermes_default_mcp(args)
+    if spec.name == "run_mcp_weekly_sync":
+        from mcp_weekly_sync_tools import run_mcp_weekly_sync
+
+        return run_mcp_weekly_sync(args)
     if spec.name == "sync_profile_skills":
         from skill_tools import sync_profile_skills
 

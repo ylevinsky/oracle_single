@@ -121,6 +121,8 @@ def cleanup_e2e_aws_staging_servers(args: dict[str,Any]) -> dict[str,Any]:
         if not latest_id:
             return {"available":True,"ready":False,"reason":"Env0 environment has no latest deployment log"}
         latest=_env0_deployment_record(base,auth,latest_id)
+        expected_revision=str(args.get("protection_revision") or "").strip()
+        actual_revision=str(latest.get("revision") or latest.get("revisionId") or "")
         plan=latest.get("plan") if isinstance(latest.get("plan"),dict) else {}
         changes=plan.get("resourceChanges") if isinstance(plan.get("resourceChanges"),list) else []
         primary_in_plan=any(_contains_identifier(change,primary) for change in changes if isinstance(change,dict))
@@ -130,6 +132,9 @@ def cleanup_e2e_aws_staging_servers(args: dict[str,Any]) -> dict[str,Any]:
                 "status":environment.get("status")},
                {"name":"primary_in_env0_plan","passed":primary_in_plan},
                {"name":"replica_in_env0_plan","passed":replica_in_plan}]
+        if expected_revision:
+            gates.append({"name":"protection_revision_match","passed":actual_revision==expected_revision,
+                          "revision":actual_revision or None})
         ready=all(item["passed"] for item in gates)
         result={"available":True,"ready":ready,"dry_run":dry_run,"applied":False,
                 "customer_name":customer,"environment_id":environment_id,
@@ -164,3 +169,32 @@ def cleanup_e2e_aws_staging_servers(args: dict[str,Any]) -> dict[str,Any]:
         return result
     except RuntimeError as exc:
         return {"available":False,"environment_id":environment_id,"reason":str(exc)}
+
+
+def run_aws_staging_e2e_cleanup(args: dict[str,Any]) -> dict[str,Any]:
+    """Resolve a customer cleanup target from an explicit map, then use the gated cleanup implementation."""
+    import json
+
+    customer=str(args.get("customer_name") or "").strip()
+    if not customer or len(customer)>256 or any(ord(ch)<32 for ch in customer):
+        raise ValueError("customer_name must be a non-empty identifier")
+    try:
+        targets=json.loads(os.environ.get("POSTGRES_COMMON_AWS_STAGING_E2E_TARGETS","{}"))
+    except ValueError:
+        raise ValueError("POSTGRES_COMMON_AWS_STAGING_E2E_TARGETS must be valid JSON") from None
+    if not isinstance(targets,dict) or len(targets)>100:
+        raise ValueError("POSTGRES_COMMON_AWS_STAGING_E2E_TARGETS must be an object with at most 100 customers")
+    target=next((value for name,value in targets.items() if str(name).casefold()==customer.casefold()),None)
+    if not isinstance(target,dict):
+        return {"available":False,"ready":False,
+                "reason":"Map customer_name to primary, replica, regions, and environment_id in POSTGRES_COMMON_AWS_STAGING_E2E_TARGETS"}
+    for field in ("primary","replica","primary_region","replica_region","environment_id"):
+        value=target.get(field)
+        if not isinstance(value,str) or not value.strip():
+            raise ValueError(f"Configured customer target is missing {field}")
+    return cleanup_e2e_aws_staging_servers({"customer_name":customer,
+        "primary":target["primary"],"replica":target["replica"],
+        "primary_region":target["primary_region"],"replica_region":target["replica_region"],
+        "environment_id":target["environment_id"],
+        "protection_revision":args.get("protection_revision"),
+        "dry_run":bool(args.get("dry_run",True)),"confirm":bool(args.get("confirm",False))})

@@ -80,6 +80,7 @@ _CORE_TOOLS = {
     "llm_gateway_sync_credentials",
     "run_support_workflow",
     "restart_e2e_from_teardown",
+    "run_aws_staging_e2e_cleanup",
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
     "test_valkey_auth",
@@ -713,6 +714,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from aws_staging_cleanup_tools import cleanup_e2e_aws_staging_servers
 
         return cleanup_e2e_aws_staging_servers(args)
+    if spec.name == "run_aws_staging_e2e_cleanup":
+        from aws_staging_cleanup_tools import run_aws_staging_e2e_cleanup
+
+        return run_aws_staging_e2e_cleanup(args)
     if spec.name == "cleanup_e2e_azure_staging_servers":
         from azure_staging_tools import cleanup_e2e_azure_staging_servers
 

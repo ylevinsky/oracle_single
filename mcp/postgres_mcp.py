@@ -140,6 +140,7 @@ _CORE_TOOLS = {
     "list_e2e_staging_instances",
     "link_azure_support_case_to_jira",
     "open_slack_cli_login_terminal",
+    "slack_cli_login",
     "list_merged_undeployed_prs",
     "list_approved_unmerged_or_unapplied_prs",
     "open_gcloud_login_terminal",
@@ -1003,6 +1004,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from slack_cli_terminal_tools import open_slack_cli_login_terminal
 
         return open_slack_cli_login_terminal(args)
+    if spec.name == "slack_cli_login":
+        from slack_cli_login_tools import slack_cli_login
+
+        return slack_cli_login(args)
     if spec.name == "open_gcloud_login_terminal":
         from gcloud_terminal_tools import open_gcloud_login_terminal
 

@@ -9,7 +9,7 @@ uv run --project .\myoracle_mcp --with-requirements .\mcp\requirements.txt pytho
 
 The contract documents contain 472 tool interfaces. The server publishes their
 neutral names (without the documentation-only `exp-` prefix) and validates
-arguments against the source JSON Schemas. Three hundred eighty-four contracts dispatch
+arguments against the source JSON Schemas. Three hundred eighty-five contracts dispatch
 to local handlers: document/search/cache operations, evidence-backed graph reads,
 eight session-memory operations, PostgreSQL catalog/read-only diagnostics,
 query-plan analysis, schema introspection and snapshots, heuristic index
@@ -314,3 +314,5 @@ before using the RAG, graph, and session-memory tools. Apply the fifth migration
 before calling `performance_baseline`. The server does not execute DDL
 automatically. Failure recording redacts common token, password, and
 credential patterns before storing error text.
+
+Slack CLI authentication supports workspace listing, opening an interactive login terminal, and confirmation-gated ticket completion with credential output suppressed.

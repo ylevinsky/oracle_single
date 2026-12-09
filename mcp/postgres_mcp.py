@@ -74,6 +74,7 @@ _CORE_TOOLS = {
     "sync_bot_config",
     "migrate_browser_profile",
     "sdm_login",
+    "sdm_readonly_query",
     "sync_tool_docs",
     "aws_knowledge_call",
     "aws_knowledge_get_regional_availability",
@@ -982,6 +983,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from strongdm_tools import sdm_login
 
         return sdm_login(args)
+    if spec.name == "sdm_readonly_query":
+        from sdm_readonly_tools import sdm_readonly_query
+
+        return sdm_readonly_query(args)
     if spec.name == "sync_tool_docs":
         from tool_docs_sync import sync_tool_docs
 

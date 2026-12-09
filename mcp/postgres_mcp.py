@@ -64,6 +64,7 @@ _CORE_TOOLS = {
     "run_infrastructure_staging_e2e",
     "run_operations_job",
     "run_gcp_storage_headroom",
+    "refresh_airflow_postgres_dag",
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
     "test_valkey_auth",
@@ -774,6 +775,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
 
         return {"inspect_airflow_internet_gates": inspect_airflow_internet_gates,
                 "inspect_airflow_postgres_gates": inspect_airflow_postgres_gates}[spec.name](args)
+    if spec.name == "refresh_airflow_postgres_dag":
+        from airflow_dag_tools import refresh_airflow_postgres_dag
+
+        return refresh_airflow_postgres_dag(args)
     if spec.name in {"list_db_entries", "list_db_info_entries", "db_entry_schema", "check_db_info_registration", "find_db_instance_references", "check_instance_consistency", "check_rds_dr_replica_overrides"}:
         from database_registry_tools import check_db_info_registration, check_instance_consistency, check_rds_dr_replica_overrides, db_entry_schema, find_db_instance_references, list_db_entries, list_db_info_entries
 

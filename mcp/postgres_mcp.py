@@ -1573,18 +1573,18 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
             include_graph = spec.name == "graph_augmented_search" or (spec.name == "hybrid_search" and args.get("include_graph", False))
             if include_graph:
                 graph_depth = max(1, min(int(args.get("graph_depth", 1)), 2))
-            entity_names = [str(value).strip().casefold() for value in args.get("entity_names", [])
-                            if str(value).strip()][:100]
-            max_entities = max(1, min(int(args.get("max_entities", 20)), 500))
+                entity_names = [str(value).strip().casefold() for value in args.get("entity_names", [])
+                                if str(value).strip()][:100]
+                max_entities = max(1, min(int(args.get("max_entities", 20)), 500))
                 cursor.execute(
-                "WITH RECURSIVE seeds(name) AS ("
-                " SELECT canonical_name FROM public.graph_entity_aliases "
-                " WHERE tenant_id=%s::uuid AND (to_tsvector('english',alias) @@ websearch_to_tsquery('english',%s) "
-                " OR to_tsvector('english',canonical_name) @@ websearch_to_tsquery('english',%s) "
-                " OR lower(alias)=ANY(%s::text[]) OR lower(canonical_name)=ANY(%s::text[])) "
-                " GROUP BY canonical_name "
-                " ORDER BY min(CASE WHEN lower(alias)=ANY(%s::text[]) OR lower(canonical_name)=ANY(%s::text[]) "
-                " THEN 0 ELSE 1 END),canonical_name LIMIT %s"
+                    "WITH RECURSIVE seeds(name) AS ("
+                    " SELECT canonical_name FROM public.graph_entity_aliases "
+                    " WHERE tenant_id=%s::uuid AND (to_tsvector('english',alias) @@ websearch_to_tsquery('english',%s) "
+                    " OR to_tsvector('english',canonical_name) @@ websearch_to_tsquery('english',%s) "
+                    " OR lower(alias)=ANY(%s::text[]) OR lower(canonical_name)=ANY(%s::text[])) "
+                    " GROUP BY canonical_name "
+                    " ORDER BY min(CASE WHEN lower(alias)=ANY(%s::text[]) OR lower(canonical_name)=ANY(%s::text[]) "
+                    " THEN 0 ELSE 1 END),canonical_name LIMIT %s"
                     "), entities(name,depth) AS ("
                     " SELECT name,0 FROM seeds UNION "
                     " SELECT CASE WHEN a.subject=e.name THEN a.object ELSE a.subject END,e.depth+1 "
@@ -1598,8 +1598,8 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                     "AND a.evidence_start < length(c.content) AND a.evidence_end <= length(c.content) "
                     "AND substring(c.content FROM a.evidence_start+1 FOR a.evidence_end-a.evidence_start)=a.evidence "
                     "AND (%s IS NULL OR d.source=%s) AND (%s::jsonb IS NULL OR d.metadata @> %s::jsonb) LIMIT %s",
-                (tenant, query, query, entity_names, entity_names, entity_names, entity_names, max_entities,
-                 tenant, graph_depth, tenant, status, status, source, source,
+                    (tenant, query, query, entity_names, entity_names, entity_names, entity_names, max_entities,
+                     tenant, graph_depth, tenant, status, status, source, source,
                      json.dumps(args.get("metadata")) if args.get("metadata") is not None else None,
                      json.dumps(args.get("metadata")) if args.get("metadata") is not None else None,
                      candidate_limit),

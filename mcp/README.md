@@ -295,6 +295,10 @@ adds bounded workload simulations and filters proposed DDL using
 `pg_stat_statements` has no per-query timestamps.
 Hypothetical indexes are reset after planning and are never persisted as database
 objects.
+`statement_scan_audit` binds normalized query parameters with representative
+`pg_stats` values for `EXPLAIN`, redacts those sampled literals from returned scan
+filters, applies the configured large-table size threshold, and reports the
+`pg_stat_statements` reset time as coverage metadata when a range is requested.
 `check_instance_consistency` compares peer records from explicitly configured
 instance files and reports field differences without labeling them invalid.
 

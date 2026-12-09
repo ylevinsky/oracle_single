@@ -213,6 +213,65 @@ def _candidate_indexes_from_scans(
     return candidates
 
 
+def _filter_large_table_scans(
+    findings: list[dict[str, Any]], connect: Callable[[], Any], minimum_bytes: int
+) -> list[dict[str, Any]]:
+    from postgres_tools import _readonly
+
+    minimum_bytes = max(0, int(minimum_bytes))
+    with connect() as connection:
+        _readonly(connection)
+        with connection.cursor() as cursor:
+            selected = []
+            for item in findings:
+                large_scans = []
+                for scan in item.get("sequential_scans", []):
+                    relation = scan.get("relation")
+                    if not relation:
+                        continue
+                    schema = scan.get("schema") or "public"
+                    cursor.execute(
+                        "SELECT pg_total_relation_size(to_regclass(format('%I.%I',%s,%s)))",
+                        (schema, relation),
+                    )
+                    row = cursor.fetchone()
+                    size = int(row[0]) if row and row[0] is not None else 0
+                    scan["table_bytes"] = size
+                    if size >= minimum_bytes:
+                        large_scans.append(scan)
+                if large_scans:
+                    item["sequential_scans"] = large_scans
+                    selected.append(item)
+    return selected
+
+
+def _pg_statements_window(connect: Callable[[], Any], range_days: float) -> dict[str, Any]:
+    from postgres_tools import _readonly
+
+    try:
+        with connect() as connection:
+            _readonly(connection)
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT stats_reset,extract(epoch FROM (now()-stats_reset))/86400.0 "
+                    "FROM pg_stat_statements_info"
+                )
+                row = cursor.fetchone()
+        if not row:
+            return {"available": False, "reason": "statistics reset metadata is empty"}
+        reset_at = row[0]
+        days = float(row[1]) if row[1] is not None else None
+        return {
+            "available": True,
+            "stats_reset_at": reset_at.isoformat() if hasattr(reset_at, "isoformat") else str(reset_at),
+            "days_since_reset": round(days, 2) if days is not None else None,
+            "reset_within_requested_range": days is not None and days <= range_days,
+            "exact_range_available": False,
+        }
+    except Exception as exc:
+        return {"available": False, "reason": f"{type(exc).__name__}: statistics reset metadata unavailable"}
+
+
 def _quote_ident(value: str) -> str:
     return '"' + value.replace('"', '""') + '"'
 
@@ -388,21 +447,109 @@ def _find_seq_scan_queries(args: dict[str, Any], connect: Callable[[], Any]) -> 
             skipped.append({"reason": "analysis time budget reached"})
             break
         statement = item["query"]
-        if re.search(r"\$\d+", statement):
-            skipped.append({"queryid": item["queryid"], "reason": "normalized parameters need original values or type bindings"})
-            continue
         try:
-            plan = _explain(statement, connect, timeout_ms=max(1000, min(60000, int(remaining * 1000))))
+            timeout_ms = max(1000, min(60000, int(remaining * 1000)))
+            parameter_bindings = None
+            if re.search(r"\$\d+", statement):
+                plan, parameter_bindings = _explain_with_pg_stats_parameters(statement, connect, timeout_ms)
+            else:
+                plan = _explain(statement, connect, timeout_ms=timeout_ms)
             summary = _plan_summary(plan)
             scans = [row for row in summary["sequential_scans"] if not schema or row.get("schema") == schema]
             if scans:
-                findings.append({**item, "sequential_scans": scans})
+                if parameter_bindings:
+                    for scan in scans:
+                        if isinstance(scan.get("filter"), str):
+                            filter_text = re.sub(r"'(?:''|[^'])*'", "'[sampled parameter]'", scan["filter"])
+                            scan["filter"] = re.sub(
+                                r"(?<![\w.])[-+]?\d+(?:\.\d+)?(?![\w.])",
+                                "[sampled parameter]", filter_text,
+                            )
+                findings.append({**item, "sequential_scans": scans,
+                                 **({"parameter_bindings": parameter_bindings} if parameter_bindings else {})})
                 if len(findings) >= limit:
                     break
         except Exception as exc:
             skipped.append({"queryid": item["queryid"], "reason": type(exc).__name__})
     return {"sequential_scan_queries": findings, "skipped": skipped, "candidate_count": len(result["candidates"]),
             "plans_analyzed": True, "truncated": result.get("truncated", False)}
+
+
+def _explain_with_pg_stats_parameters(
+    statement: str, connect: Callable[[], Any], timeout_ms: int
+) -> tuple[Any, list[dict[str, Any]]]:
+    from postgres_tools import _readonly, _without_literals_and_comments, validate_readonly_sql
+
+    statement = validate_readonly_sql(statement)
+    masked = _without_literals_and_comments(statement)
+    columns_by_parameter: dict[int, list[tuple[str, str]]] = {}
+    predicate = re.compile(
+        r'(?P<column>"(?:[^"]|"")*"|[A-Za-z_][A-Za-z0-9_$]*)\s*'
+        r'(?P<operator><=|>=|<>|=|<|>|ILIKE|LIKE)\s*\$(?P<position>[1-9][0-9]*)',
+        re.IGNORECASE,
+    )
+    for match in predicate.finditer(masked):
+        column = match.group("column").strip('"').replace('""', '"')
+        position = int(match.group("position"))
+        columns_by_parameter.setdefault(position, []).append((column, match.group("operator").upper()))
+    highest_parameter = max((int(value) for value in re.findall(r"\$(\d+)", masked)), default=0)
+    if highest_parameter < 1:
+        raise ValueError("parameterized query did not contain a bind parameter")
+
+    with connect() as connection:
+        _readonly(connection, timeout_ms)
+        with connection.cursor() as cursor:
+            cursor.execute("PREPARE codex_stats_scan AS " + statement)
+            try:
+                cursor.execute("SELECT parameter_types FROM pg_prepared_statements WHERE name=%s", ("codex_stats_scan",))
+                prepared = cursor.fetchone()
+                if not prepared:
+                    raise RuntimeError("PostgreSQL did not expose the prepared query parameter types")
+                parameter_types = [str(value) for value in prepared[0]]
+                if len(parameter_types) < highest_parameter:
+                    raise RuntimeError("PostgreSQL inferred fewer parameter types than the query references")
+                literals: list[str] = []
+                binding_info: list[dict[str, Any]] = []
+                for position, parameter_type in enumerate(parameter_types, start=1):
+                    references = columns_by_parameter.get(position, [])
+                    use_common_value = any(operator in {"=", "<>", "LIKE", "ILIKE"} for _, operator in references)
+                    literal = None
+                    source = "no matching pg_stats sample; NULL used"
+                    if references:
+                        column_names = list(dict.fromkeys(column for column, _ in references))
+                        if use_common_value:
+                            sample_sql = (
+                                "SELECT quote_nullable(most_common_vals[1]) FROM pg_stats "
+                                "WHERE attname=ANY(%s::text[]) AND data_type=%s AND most_common_vals IS NOT NULL "
+                                "ORDER BY schemaname, tablename LIMIT 1"
+                            )
+                            sample_source = "most_common_value"
+                        else:
+                            sample_sql = (
+                                "SELECT quote_nullable(histogram_bounds[(array_lower(histogram_bounds,1)+"
+                                "array_upper(histogram_bounds,1))/2]) FROM pg_stats "
+                                "WHERE attname=ANY(%s::text[]) AND data_type=%s AND histogram_bounds IS NOT NULL "
+                                "ORDER BY schemaname, tablename LIMIT 1"
+                            )
+                            sample_source = "histogram_midpoint"
+                        cursor.execute(sample_sql, (column_names, parameter_type))
+                        sample = cursor.fetchone()
+                        if sample and sample[0] is not None:
+                            literal = str(sample[0])
+                            source = f"pg_stats_{sample_source}"
+                    literals.append(literal or "NULL")
+                    binding_info.append({"position": position, "type": parameter_type, "source": source})
+                cursor.execute(
+                    "EXPLAIN (FORMAT JSON) EXECUTE codex_stats_scan(" + ",".join(literals) + ")"
+                )
+                row = cursor.fetchone()
+                plan = row[0] if row else None
+            finally:
+                try:
+                    cursor.execute("DEALLOCATE codex_stats_scan")
+                except Exception:
+                    connection.rollback()
+    return plan, binding_info
 
 
 def _database_performance_report(args: dict[str, Any], connect: Callable[[], Any]) -> dict[str, Any]:
@@ -885,6 +1032,8 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
         kinds = args.get("kinds") or ["read"]
         if "read" not in kinds:
             return {"sequential_scan_queries": [], "skipped_kinds": kinds, "note": "Write statements are not explained by this read-only implementation."}
+        large_table_bytes = max(0, int(args.get("large_table_bytes", 104857600)))
+        range_days = max(0.01, float(args["range_days"])) if args.get("range_days") is not None else None
         result = _find_seq_scan_queries({
             "limit": min(100, int(args.get("limit", 200))),
             "candidates": min(300, max(20, int(args.get("limit", 200)))),
@@ -894,9 +1043,14 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
             "explain_queries": True,
             "max_runtime_seconds": 30,
         }, connect)
+        result["sequential_scan_queries"] = _filter_large_table_scans(
+            result.get("sequential_scan_queries", []), connect, large_table_bytes
+        )
         result["skipped_kinds"] = [kind for kind in kinds if kind != "read"]
-        result["range_days"] = args.get("range_days")
-        result["note"] = "Plans are re-estimated with EXPLAIN and do not execute statements; historical range filtering is unavailable because pg_stat_statements has no per-query timestamps."
+        result["large_table_bytes"] = large_table_bytes
+        result["range_days"] = range_days
+        result["statistics_window"] = _pg_statements_window(connect, range_days) if range_days is not None else None
+        result["note"] = "Parameterized plans use representative pg_stats values and redact sampled literals; EXPLAIN does not execute the statements. pg_stat_statements is cumulative since its last reset and has no per-query timestamps, so exact historical range filtering is unavailable."
         return result
 
     if name == "parallel_query_snapshot":

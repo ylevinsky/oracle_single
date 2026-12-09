@@ -200,6 +200,10 @@ def _foreign_key_graph(edges: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str, Any]:
+    if name == "diff_designated_db_catalog":
+        from designated_db_tools import diff_designated_db_catalog
+
+        return diff_designated_db_catalog(args)
     if name == "partition_strategy_suggest":
         schema=str(args.get("schema","public")); table=str(args["table"])
         with connect() as connection:

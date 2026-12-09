@@ -315,6 +315,7 @@ _POSTGRES_TOOLS = {
     "detect_n_plus_one",
     "detect_query_anomalies",
     "designated_db_readonly_query",
+    "diff_designated_db_catalog",
     "execute_sql",
     "explain_query",
     "execute_explain",

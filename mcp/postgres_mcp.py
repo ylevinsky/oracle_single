@@ -79,6 +79,7 @@ _CORE_TOOLS = {
     "repair_dev_bastion_sdm_ssh",
     "llm_gateway_sync_credentials",
     "run_support_workflow",
+    "restart_e2e_from_teardown",
     "infrastructure_tier_b_admission",
     "list_sdm_connection_pool_hotspots",
     "test_valkey_auth",
@@ -840,6 +841,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from support_workflow_tools import run_support_workflow
 
         return run_support_workflow(args)
+    if spec.name == "restart_e2e_from_teardown":
+        from restart_e2e_teardown_tools import restart_e2e_from_teardown
+
+        return restart_e2e_from_teardown(args)
     if spec.name in {"list_db_entries", "list_db_info_entries", "db_entry_schema", "check_db_info_registration", "find_db_instance_references", "check_instance_consistency", "check_rds_dr_replica_overrides"}:
         from database_registry_tools import check_db_info_registration, check_instance_consistency, check_rds_dr_replica_overrides, db_entry_schema, find_db_instance_references, list_db_entries, list_db_info_entries
 

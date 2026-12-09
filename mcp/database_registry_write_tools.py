@@ -210,24 +210,31 @@ class _JsoncReader:
     def _array(self) -> dict[str, Any]:
         start = self.position
         self.position += 1
+        elements: list[dict[str, Any]] = []
         self._skip()
         if self.position < len(self.text) and self.text[self.position] == "]":
+            close = self.position
             self.position += 1
-            return {"kind": "array", "start": start, "end": self.position}
+            return {"kind": "array", "start": start, "open_end": start + 1,
+                    "close": close, "end": self.position, "elements": elements}
         while True:
-            self._value()
+            value = self._value()
             self._skip()
+            comma_start = None
+            comma_end = None
             if self.position < len(self.text) and self.text[self.position] == ",":
+                comma_start = self.position
                 self.position += 1
-                self._skip()
-                if self.position < len(self.text) and self.text[self.position] == "]":
-                    self.position += 1
-                    return {"kind": "array", "start": start, "end": self.position}
-                continue
+                comma_end = self.position
+            elements.append({"value": value, "comma_start": comma_start, "comma_end": comma_end})
+            self._skip()
             if self.position < len(self.text) and self.text[self.position] == "]":
+                close = self.position
                 self.position += 1
-                return {"kind": "array", "start": start, "end": self.position}
-            raise ValueError("expected ',' or ']' in JSONC array")
+                return {"kind": "array", "start": start, "open_end": start + 1,
+                        "close": close, "end": self.position, "elements": elements}
+            if comma_start is None:
+                raise ValueError("expected ',' or ']' in JSONC array")
 
 
 def _jsonc_member(node: dict[str, Any], key: str) -> dict[str, Any] | None:
@@ -332,6 +339,64 @@ def _jsonc_edit(text: str, container_path: list[str], key: str, value: Any, remo
     if remove:
         return _jsonc_remove(text, node, key)
     return _jsonc_insert(text, node, key, value)
+
+
+def _jsonc_append_array(text: str, node: dict[str, Any], value: Any) -> str:
+    elements = node["elements"]
+    close = node["close"]
+    newline = "\r\n" if "\r\n" in text else "\n"
+    pretty = newline in text[node["start"]:node["end"]]
+    if elements:
+        first_start = elements[0]["value"]["start"]
+        first_line = text.rfind("\n", node["open_end"], first_start) + 1
+        child_indent = text[first_line:first_start]
+        if child_indent and not child_indent.isspace():
+            child_indent = ""
+        if not child_indent:
+            close_line = text.rfind("\n", node["open_end"], close) + 1
+            parent_indent = text[close_line:close]
+            child_indent = (parent_indent if not parent_indent or parent_indent.isspace() else "") + "  "
+        encoded = json.dumps(value, ensure_ascii=False, indent=2)
+        if "\n" in encoded:
+            encoded = encoded.replace("\n", "\n" + child_indent)
+        last = elements[-1]
+        if last["comma_end"] is not None:
+            position = last["comma_end"]
+            insert = newline + child_indent + encoded if pretty else " " + json.dumps(value, ensure_ascii=False)
+        else:
+            position = last["value"]["end"]
+            insert = ("," + newline + child_indent + encoded if pretty
+                      else ", " + json.dumps(value, ensure_ascii=False))
+        return text[:position] + insert + text[position:]
+
+    close_line = text.rfind("\n", node["open_end"], close) + 1
+    close_indent = text[close_line:close]
+    if pretty and (not close_indent or close_indent.isspace()):
+        child_indent = close_indent + "  "
+        position = close_line
+        encoded = json.dumps(value, ensure_ascii=False, indent=2)
+        if "\n" in encoded:
+            encoded = encoded.replace("\n", "\n" + child_indent)
+        insert = child_indent + encoded + newline + close_indent
+    else:
+        position = close
+        interior = text[node["open_end"]:close]
+        insert = (" " + json.dumps(value, ensure_ascii=False) + " " if interior.strip()
+                  else json.dumps(value, ensure_ascii=False))
+    return text[:position] + insert + text[position:]
+
+
+def _jsonc_add_db_info(text: str, record: dict[str, Any]) -> str:
+    root = _JsoncReader(text).parse()
+    member = _jsonc_member(root, "db_info_entries")
+    if member is None:
+        return _jsonc_insert(text, root, "db_info_entries", [record])
+    value = member["value"]
+    if value["kind"] == "array":
+        return _jsonc_append_array(text, value, record)
+    if value["kind"] == "scalar" and value.get("value") is None:
+        return text[:value["start"]] + json.dumps([record], ensure_ascii=False) + text[value["end"]:]
+    raise ValueError("db_info_entries must be a list when present")
 
 
 def _serialize(path: Path, document: dict[str, Any]) -> str:
@@ -505,9 +570,9 @@ def add_db_info_entry(args: dict[str, Any]) -> dict[str, Any]:
     path = path.resolve()
     if path.stat().st_size > 10 * 1024 * 1024:
         raise ValueError("DB info registry exceeds the 10 MB limit")
-    if path.suffix.casefold() not in {".json", ".toml", ".yaml", ".yml"}:
+    if path.suffix.casefold() not in {".json", ".jsonc", ".toml", ".yaml", ".yml"}:
         return {"available": False, "changed": False,
-                "reason": "DB info registry writes support JSON, TOML, YAML, and YML files."}
+                "reason": "DB info registry writes support JSON, JSONC, TOML, YAML, and YML files."}
     document = _load(path)
     if not isinstance(document, dict):
         raise ValueError("DB info registry root must be an object")
@@ -528,6 +593,12 @@ def add_db_info_entry(args: dict[str, Any]) -> dict[str, Any]:
     result["entry"] = _redact(record)
     if result["dry_run"] or not result["confirmed"]:
         result["reason"] = "Set dry_run=false and confirm=true to write the entry."
+        return result
+    if path.suffix.casefold() == ".jsonc":
+        source = path.read_text(encoding="utf-8")
+        content = _jsonc_add_db_info(source, record)
+        _write_atomic(path, content)
+        result.update(changed=True, dry_run=False, comments_preserved=True)
         return result
     entries = document.get("db_info_entries")
     if entries is None:

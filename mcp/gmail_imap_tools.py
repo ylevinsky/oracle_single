@@ -1,20 +1,74 @@
 from __future__ import annotations
 
 import email
+import http.client
+import ipaddress
 import imaplib
 import json
 import os
 import re
+import socket
+import ssl
+import smtplib
 from html.parser import HTMLParser
 from datetime import date, timedelta
 from email import policy
 from email.errors import MessageError
+from email.message import EmailMessage
 from email.parser import BytesParser
 from email.utils import getaddresses
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 
 _ACCOUNT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}\Z")
+
+
+def _perform_unsubscribe(target: str, one_click: bool, credentials: tuple[str, str]) -> dict[str, Any]:
+    if target.casefold().startswith("mailto:"):
+        address = unquote(target[7:].split("?", 1)[0]).strip()
+        if not re.fullmatch(r"[^\s<>@]+@[^\s<>@]+", address):
+            return {"success": False, "reason": "The unsubscribe mailto address is invalid"}
+        message = EmailMessage()
+        message["From"] = credentials[0]
+        message["To"] = address
+        message["Subject"] = "Unsubscribe"
+        message.set_content("Please unsubscribe this address from this mailing list.")
+        with smtplib.SMTP("smtp.gmail.com", 587, timeout=20) as smtp:
+            smtp.ehlo()
+            smtp.starttls(context=ssl.create_default_context())
+            smtp.ehlo()
+            smtp.login(*credentials)
+            smtp.send_message(message)
+        return {"success": True, "method": "mailto"}
+    parsed = urlsplit(target)
+    if parsed.scheme.casefold() != "https" or not parsed.hostname or parsed.port not in (None, 443) or parsed.username or parsed.password:
+        return {"success": False, "reason": "Only public HTTPS unsubscribe URLs on port 443 are supported"}
+    host = parsed.hostname.encode("idna").decode("ascii")
+    connection = http.client.HTTPSConnection(host, 443, timeout=20, context=ssl.create_default_context())
+    try:
+        connection.connect()
+        peer = connection.sock.getpeername()[0] if connection.sock else ""
+        address = ipaddress.ip_address(peer)
+        if not address.is_global:
+            return {"success": False, "reason": "The unsubscribe host resolved to a non-public address"}
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        if one_click:
+            connection.request("POST", path, body="List-Unsubscribe=One-Click",
+                               headers={"Content-Type": "application/x-www-form-urlencoded",
+                                        "User-Agent": "oracle-single-gmail-unsubscribe/1.0"})
+        else:
+            connection.request("GET", path,
+                               headers={"User-Agent": "oracle-single-gmail-unsubscribe/1.0"})
+        response = connection.getresponse()
+        response.read(4096)
+        return {"success": 200 <= response.status < 400,
+                "method": "https_post" if one_click else "https_get",
+                "status": response.status, "host": host}
+    finally:
+        connection.close()
 
 
 class _PlainText(HTMLParser):
@@ -744,6 +798,75 @@ def gmail_imap_prune_all_domains(args: dict[str, Any]) -> dict[str, Any]:
                 "domain_message_counts": domain_counts,
                 "matched_count": len(candidates), "changed_count": len(candidates),
                 "changed": True, "action": "moved_to_trash"}
+    except imaplib.IMAP4.error:
+        return {"available": False, "account": account,
+                "reason": "Gmail IMAP authentication or request failed; response details suppressed"}
+    except (OSError, TimeoutError, ValueError):
+        return {"available": False, "account": account,
+                "reason": "Gmail IMAP connection or response failed"}
+    finally:
+        if client is not None:
+            try:
+                client.logout()
+            except (imaplib.IMAP4.error, OSError):
+                pass
+
+
+def gmail_imap_unsubscribe(args: dict[str, Any]) -> dict[str, Any]:
+    account = str(args.get("account") or "default").strip()
+    if not _ACCOUNT.fullmatch(account):
+        raise ValueError("account contains unsupported characters")
+    uid = str(args.get("uid") or "").strip()
+    if not re.fullmatch(r"[0-9]{1,20}", uid):
+        raise ValueError("uid must be a numeric IMAP UID")
+    confirm = bool(args.get("confirm", False))
+    credentials = _credentials(account)
+    if credentials is None:
+        return {"available": False, "account": account,
+                "reason": "Configure this account with GMAIL_IMAP_ACCOUNTS_JSON or GMAIL_IMAP_USER and GMAIL_IMAP_APP_PASSWORD"}
+    client: imaplib.IMAP4_SSL | None = None
+    try:
+        client = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=25)
+        client.login(*credentials)
+        status, _ = client.select("INBOX", readonly=True)
+        if status != "OK":
+            return {"available": False, "account": account, "reason": "Gmail could not select INBOX"}
+        status, fetched = client.uid("FETCH", uid, "(RFC822.HEADER)")
+        if status != "OK" or not fetched:
+            return {"available": False, "account": account, "uid": uid,
+                    "reason": "Gmail could not fetch this message header"}
+        raw_header = next((item[1] for item in fetched
+                           if isinstance(item, tuple) and len(item) > 1 and isinstance(item[1], bytes)), None)
+        if raw_header is None:
+            return {"available": False, "account": account, "uid": uid,
+                    "reason": "The requested message header was unavailable"}
+        message = BytesParser(policy=policy.default).parsebytes(raw_header, headersonly=True)
+        targets = re.findall(r"<([^<>]+)>", str(message.get("List-Unsubscribe") or ""))
+        target = next((item.strip() for item in targets
+                       if item.casefold().startswith("https://") or item.casefold().startswith("mailto:")), None)
+        if target is None:
+            return {"available": True, "account": account, "uid": uid,
+                    "available_to_unsubscribe": False,
+                    "reason": "This message has no supported HTTPS or mailto List-Unsubscribe method"}
+        one_click = target.casefold().startswith("https://") and "list-unsubscribe=one-click" in str(message.get("List-Unsubscribe-Post") or "").casefold()
+        parsed = urlsplit(target) if target.casefold().startswith("https://") else None
+        method = "https_post" if one_click else "https_get" if parsed else "mailto"
+        preview = {"available": True, "account": account, "uid": uid,
+                   "available_to_unsubscribe": True, "method": method,
+                   "host": parsed.hostname if parsed else None, "changed": False}
+        if not confirm:
+            preview["message"] = "Preview only; set confirm=true to send the unsubscribe request"
+            return preview
+        try:
+            result = _perform_unsubscribe(target, one_click, credentials)
+        except (OSError, TimeoutError, smtplib.SMTPException, ssl.SSLError, ValueError):
+            return {"available": False, "account": account, "uid": uid,
+                    "changed": False, "reason": "The unsubscribe request failed; remote response details suppressed"}
+        return {"available": True, "account": account, "uid": uid,
+                "available_to_unsubscribe": True, "changed": bool(result.get("success")),
+                "method": result.get("method", method), "host": result.get("host"),
+                "status": result.get("status"),
+                "reason": None if result.get("success") else result.get("reason", "The remote server declined the unsubscribe request")}
     except imaplib.IMAP4.error:
         return {"available": False, "account": account,
                 "reason": "Gmail IMAP authentication or request failed; response details suppressed"}

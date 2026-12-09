@@ -190,6 +190,7 @@ _CORE_TOOLS = {
     "prune_legacy_agent_legacy_symlinks",
     "set_gui_login_env",
     "upgrade_vscode",
+    "add_global_hook_and_rule",
     "sync_profile_skills",
     "audit_global_config",
     "audit_agent_guardrails",
@@ -704,6 +705,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from vscode_tools import upgrade_vscode
 
         return upgrade_vscode(args)
+    if spec.name == "add_global_hook_and_rule":
+        from global_hook_rule_tools import add_global_hook_and_rule
+
+        return add_global_hook_and_rule(args)
     if spec.name == "sync_profile_skills":
         from skill_tools import sync_profile_skills
 

@@ -115,6 +115,7 @@ _CORE_TOOLS = {
     "claude_plugin_install",
     "cleanup_e2e_aws_staging_servers",
     "cleanup_e2e_azure_staging_servers",
+    "align_azure_e2e_source_params",
     "comment_jira_issue",
     "configure_hermes_bots",
     "approve_other_authors_prs",
@@ -592,6 +593,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         from azure_staging_tools import cleanup_e2e_azure_staging_servers
 
         return cleanup_e2e_azure_staging_servers(args)
+    if spec.name == "align_azure_e2e_source_params":
+        from azure_staging_tools import align_azure_e2e_source_params
+
+        return align_azure_e2e_source_params(args)
     if spec.name == "comment_jira_issue":
         from jira_tools import comment_jira_issue
 

@@ -83,3 +83,129 @@ def cleanup_e2e_azure_staging_servers(args: dict[str,Any]) -> dict[str,Any]:
                        "replica_capacity":primary.get("replicaCapacity")},
             "replicas":safe_replicas,"replica_count":len(safe_replicas),
             "blockers":blockers,"note":"Read-only cleanup preflight. This handler never deletes the primary or its replicas."}
+
+
+def align_azure_e2e_source_params(args: dict[str, Any]) -> dict[str, Any]:
+    subscription = str(args.get("subscription") or "").strip()
+    resource_group = str(args.get("resource_group") or "").strip()
+    name = str(args.get("name") or "").strip()
+    customer = str(args.get("customer") or "").strip()
+    replica_group = str(args.get("replica_resource_group") or "").strip()
+    for key, value in (("subscription", subscription), ("resource_group", resource_group),
+                       ("name", name), ("customer", customer)):
+        if not value or len(value) > 256 or value.startswith("-") or any(ord(ch) < 32 for ch in value):
+            raise ValueError(f"{key} must be a non-empty Azure selector")
+    raw_params = args.get("params", [])
+    if not isinstance(raw_params, list) or len(raw_params) > 200:
+        raise ValueError("params must be a list of at most 200 Azure parameter names")
+    params: list[str] = []
+    for item in raw_params:
+        if not isinstance(item, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,127}", item.strip()):
+            raise ValueError("params may contain only Azure PostgreSQL parameter names")
+        if item.strip() not in params:
+            params.append(item.strip())
+    dry_run = bool(args.get("dry_run", True))
+    confirm = bool(args.get("confirm", False))
+    server_args = ["--subscription", subscription]
+    code, primary = _run(["postgres", "flexible-server", "show", *server_args,
+                          "--resource-group", resource_group, "--name", name, "--output", "json"], timeout=90)
+    if code or not isinstance(primary, dict):
+        return {"available": False, "changed": False,
+                "reason": "Azure CLI could not read the requested primary server"}
+    owner_match, _ = _tag_state(primary.get("tags"), customer)
+    if not owner_match:
+        return {"available": False, "changed": False,
+                "reason": "Primary server customer tag does not match the requested customer"}
+    code, replicas = _run(["postgres", "flexible-server", "replica", "list", *server_args,
+                           "--resource-group", resource_group, "--name", name, "--output", "json"], timeout=90)
+    if code or not isinstance(replicas, list):
+        return {"available": False, "changed": False,
+                "reason": "Azure CLI could not enumerate direct read replicas"}
+    primary_id = str(primary.get("id") or "").casefold().rstrip("/")
+    selected = []
+    for replica in replicas[:100]:
+        if not isinstance(replica, dict):
+            continue
+        replica_rg = str(replica.get("resourceGroup") or "")
+        source_id = str(replica.get("sourceServerResourceId") or "").casefold().rstrip("/")
+        if replica_group and replica_rg.casefold() != replica_group.casefold():
+            continue
+        role = str(replica.get("replicationRole") or
+                   ((replica.get("replica") or {}).get("role") if isinstance(replica.get("replica"), dict) else ""))
+        if source_id == primary_id and role.casefold().endswith("replica"):
+            is_owner, _ = _tag_state(replica.get("tags"), customer)
+            if is_owner:
+                selected.append(replica)
+    if not selected:
+        return {"available": False, "changed": False,
+                "reason": "No direct read replica with the requested customer tag matched the replica resource group"}
+
+    def parameter_map(server_name: str, group: str) -> dict[str, Any] | None:
+        code, values = _run(["postgres", "flexible-server", "parameter", "list", *server_args,
+                             "--resource-group", group, "--server-name", server_name, "--output", "json"], timeout=120)
+        if code or not isinstance(values, list):
+            return None
+        return {str(item.get("name")): item.get("value")
+                for item in values if isinstance(item, dict) and item.get("name") is not None}
+
+    primary_parameters = parameter_map(name, resource_group)
+    if primary_parameters is None:
+        return {"available": False, "changed": False,
+                "reason": "Azure CLI could not list primary parameter values"}
+    replica_parameters = []
+    for replica in selected:
+        replica_name = str(replica.get("name") or "")
+        replica_rg = str(replica.get("resourceGroup") or replica_group)
+        if not replica_name or not replica_rg:
+            return {"available": False, "changed": False,
+                    "reason": "Azure returned a replica without a usable name or resource group"}
+        values = parameter_map(replica_name, replica_rg)
+        if values is None:
+            return {"available": False, "changed": False,
+                    "reason": "Azure CLI could not list parameter values for every selected replica"}
+        replica_parameters.append({"name": replica_name, "values": values})
+
+    names = params or sorted(primary_parameters)
+    changes: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    for parameter in names:
+        primary_value = primary_parameters.get(parameter)
+        try:
+            primary_number = float(primary_value)
+            replica_values = [(item["name"], item["values"].get(parameter)) for item in replica_parameters]
+            numeric_replicas = [(replica_name, float(value)) for replica_name, value in replica_values
+                                if value is not None]
+        except (TypeError, ValueError):
+            skipped.append({"parameter": parameter, "reason": "Parameter values are not numeric"})
+            continue
+        if not numeric_replicas:
+            skipped.append({"parameter": parameter, "reason": "No numeric value was returned by a replica"})
+            continue
+        required_value = max(value for _, value in numeric_replicas)
+        if primary_number < required_value:
+            changes.append({"parameter": parameter, "primary_current": primary_value,
+                            "primary_target": str(int(required_value)) if required_value.is_integer() else str(required_value),
+                            "replica_values": {replica_name: value for replica_name, value in replica_values
+                                               if value is not None}})
+    plan = {"available": True, "subscription": subscription, "resource_group": resource_group,
+            "name": name, "customer": customer,
+            "replicas": [str(item.get("name") or "") for item in selected],
+            "changes": changes, "skipped": skipped, "changed": False}
+    if dry_run:
+        plan["dry_run"] = True
+        return plan
+    if not confirm:
+        return {**plan, "confirm_required": bool(changes),
+                "reason": "Set confirm=true and dry_run=false to apply the parameter changes" if changes else None}
+    applied: list[str] = []
+    failures: list[dict[str, str]] = []
+    for item in changes:
+        code, _ = _run(["postgres", "flexible-server", "parameter", "set", *server_args,
+                        "--resource-group", resource_group, "--server-name", name,
+                        "--name", item["parameter"], "--value", item["primary_target"], "--output", "json"], timeout=120)
+        if code:
+            failures.append({"parameter": item["parameter"], "reason": "Azure CLI could not apply this parameter"})
+            break
+        applied.append(item["parameter"])
+    return {**plan, "dry_run": False, "applied": applied, "failures": failures,
+            "changed": bool(applied), "complete": not failures and len(applied) == len(changes)}

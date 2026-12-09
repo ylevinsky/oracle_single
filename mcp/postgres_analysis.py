@@ -95,6 +95,58 @@ def _query_list(value: Any, limit: int = 10) -> list[str]:
     return queries
 
 
+def _plan_total_cost(plan: Any) -> float:
+    nodes = _plan_summary(plan)["nodes"]
+    if not nodes or nodes[0].get("total_cost") is None:
+        raise RuntimeError("EXPLAIN did not return a root plan cost")
+    return float(nodes[0]["total_cost"])
+
+
+def _simulate_index_candidates(
+    query: str,
+    candidates: list[str],
+    connect: Callable[[], Any],
+    min_improvement_pct: float,
+    max_candidates: int,
+    max_runtime_seconds: int = 30,
+) -> dict[str, Any]:
+    from postgres_tools import _explain_with_hypopg
+
+    query = query.strip()
+    if not query:
+        raise ValueError("sql is required to simulate candidate indexes")
+    selected = candidates[: max(1, min(int(max_candidates), 100))]
+    if not selected:
+        raise ValueError("at least one candidate index definition is required")
+    timeout_ms = max(1000, min(int(max_runtime_seconds), 300)) * 1000
+    baseline = _plan_total_cost(_explain(query, connect, timeout_ms=timeout_ms))
+    results = []
+    for definition in selected:
+        with connect() as connection:
+            plan, names = _explain_with_hypopg(
+                connection, query, [definition], False, False, "json", timeout_ms
+            )
+        estimated_cost = _plan_total_cost(plan)
+        improvement = 100.0 * (baseline - estimated_cost) / max(baseline, 0.000001)
+        results.append({
+            "definition": definition,
+            "hypothetical_name": names[0] if names else None,
+            "baseline_cost": baseline,
+            "estimated_cost": estimated_cost,
+            "estimated_improvement_pct": round(improvement, 2),
+            "meets_threshold": improvement >= min_improvement_pct,
+        })
+    return {
+        "method": "hypopg",
+        "simulated": len(results),
+        "returned": sum(item["meets_threshold"] for item in results),
+        "min_improvement_pct": min_improvement_pct,
+        "results": [item for item in results if item["meets_threshold"]],
+        "evaluations": results,
+        "note": "Each candidate was planned in isolation with a session-local HypoPG index; no index DDL was persisted.",
+    }
+
+
 def _quote_ident(value: str) -> str:
     return '"' + value.replace('"', '""') + '"'
 
@@ -811,14 +863,22 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
                 "note": "Heuristic DDL suggestions only; no index is created. Check workload predicates, write cost, and existing composite indexes first."}
 
     if name == "index_recommendations":
+        if args.get("candidates"):
+            if not args.get("sql"):
+                raise ValueError("provide sql to simulate candidate index definitions")
+            return _simulate_index_candidates(
+                str(args["sql"]),
+                [str(item) for item in args["candidates"]],
+                connect,
+                float(args.get("min_improvement_pct", 10.0)),
+                int(args.get("max_candidates", 8)),
+            )
         if args.get("sql"):
             return run("analyze_query_indexes", {"queries": args["sql"], "method": "heuristic"}, connect)
         if args.get("table"):
             result = run("recommend_index_types", {"schema": args.get("schema", "public")}, connect)
             result["recommendations"] = [row for row in result.get("recommendations", []) if row["table"] == args["table"]]
             return result
-        if args.get("candidates"):
-            return {"candidate_indexes": args["candidates"], "evaluation": "candidate text was received; HypoPG simulation is unavailable and no DDL was run."}
         return {"recommendations": [], "note": "Provide sql, table, or candidate index definitions for a bounded heuristic review."}
 
     if name == "analyze_explain_plan":

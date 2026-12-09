@@ -120,6 +120,70 @@ def _configured_database() -> str:
     return str(_connection()["database"])
 
 
+def _explain_with_hypopg(
+    connection: Any,
+    statement: str,
+    index_definitions: list[str],
+    analyze: bool,
+    buffers: bool,
+    output_format: str,
+    timeout_ms: int,
+) -> tuple[Any, list[str]]:
+    """Explain a read-only query with session-local HypoPG indexes."""
+    if not index_definitions:
+        raise ValueError("at least one hypothetical index definition is required")
+    normalized: list[str] = []
+    for definition in index_definitions:
+        candidate = str(definition).strip().rstrip(";").strip()
+        if len(candidate) > 4000 or ";" in candidate or not re.match(
+            r"^CREATE\s+(?:UNIQUE\s+)?INDEX\b", candidate, re.IGNORECASE
+        ):
+            raise ValueError("each hypothetical index must be one CREATE [UNIQUE] INDEX definition")
+        normalized.append(candidate)
+
+    plan = None
+    names: list[str] = []
+    extension_schema: str | None = None
+    try:
+        _readonly(connection, timeout_ms)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace "
+                "WHERE e.extname='hypopg'"
+            )
+            extension = cursor.fetchone()
+            if not extension:
+                raise RuntimeError("HypoPG is not installed in the selected database")
+            extension_schema = str(extension[0])
+            create_index = sql.SQL("SELECT indexname FROM {}.hypopg_create_index(%s)").format(
+                sql.Identifier(extension_schema)
+            )
+            for definition in normalized:
+                cursor.execute(create_index, (definition,))
+                row = cursor.fetchone()
+                if row is None:
+                    raise RuntimeError("HypoPG did not accept a hypothetical index definition")
+                names.append(str(row[0]))
+            explain = "EXPLAIN (FORMAT " + ("JSON" if output_format == "json" else "TEXT")
+            explain += ", ANALYZE " + ("true" if analyze else "false")
+            explain += ", BUFFERS " + ("true" if buffers else "false") + ") " + statement
+            cursor.execute(explain)
+            row = cursor.fetchone()
+            plan = _json_value(row[0]) if row else None
+    finally:
+        if extension_schema:
+            try:
+                connection.rollback()
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        sql.SQL("SELECT {}.hypopg_reset()").format(sql.Identifier(extension_schema))
+                    )
+                connection.rollback()
+            except Exception:
+                connection.rollback()
+    return plan, names
+
+
 def _foreign_key_edges(connect: Callable[[], Any], schema: str | None = None,
                        include_row_counts: bool = True, exclude_extensions: bool = True,
                        limit: int = 1000) -> list[dict[str, Any]]:
@@ -442,14 +506,19 @@ def run(name: str, args: dict[str, Any], connect: Callable[[], Any]) -> dict[str
             raise exc
 
     if name == "explain_query":
-        if args.get("hypothetical_indexes"):
-            raise NotImplementedError("Hypothetical index simulation is not implemented")
         statement = validate_readonly_sql(str(args.get("sql", "")))
         fmt = args.get("format", "json")
         analyze = bool(args.get("analyze", False))
         buffers = bool(args.get("buffers", False))
         timeout = 30000 if analyze else 60000
         with connect() as connection:
+            hypothetical_indexes = args.get("hypothetical_indexes") or []
+            if hypothetical_indexes:
+                plan, index_names = _explain_with_hypopg(
+                    connection, statement, hypothetical_indexes, analyze, buffers, fmt, timeout
+                )
+                return {"plan": plan, "analyze": analyze, "format": fmt,
+                        "hypothetical_indexes": index_names}
             _readonly(connection, timeout)
             with connection.cursor() as cursor:
                 cursor.execute(

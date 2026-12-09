@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import re
 import sys
@@ -594,6 +595,41 @@ def _chunks(text: str, size: int = 1200, overlap: int = 150) -> list[str]:
             break
         start = max(start + 1, end - overlap)
     return result or [""]
+
+
+def _rerank_by_bm25(query: str, rows: list[tuple[Any, ...]], limit: int) -> list[tuple[Any, ...]]:
+    """Rerank retrieved chunks with a bounded, dependency-free BM25 pass."""
+    token_pattern = re.compile(r"[\w]+", re.UNICODE)
+    query_terms = token_pattern.findall(query.casefold())
+    if not query_terms or not rows:
+        return rows[:limit]
+    documents = [token_pattern.findall(str(row[3]).casefold()) for row in rows]
+    doc_freq: dict[str, int] = {}
+    for tokens in documents:
+        for term in set(tokens):
+            doc_freq[term] = doc_freq.get(term, 0) + 1
+    average_length = sum(map(len, documents)) / max(1, len(documents))
+    total = len(documents)
+    scored: list[tuple[float, int, tuple[Any, ...]]] = []
+    for index, (row, tokens) in enumerate(zip(rows, documents, strict=True)):
+        frequencies: dict[str, int] = {}
+        for term in tokens:
+            frequencies[term] = frequencies.get(term, 0) + 1
+        score = 0.0
+        for term in query_terms:
+            frequency = frequencies.get(term, 0)
+            if not frequency:
+                continue
+            inverse_frequency = math.log1p(
+                (total - doc_freq.get(term, 0) + 0.5) / (doc_freq.get(term, 0) + 0.5)
+            )
+            denominator = frequency + 1.2 * (
+                1.0 - 0.75 + 0.75 * len(tokens) / max(1.0, average_length)
+            )
+            score += inverse_frequency * frequency * 2.2 / denominator
+        scored.append((score, -index, row))
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [row for _score, _index, row in scored[:limit]]
 
 
 def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
@@ -1500,10 +1536,10 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
         if not query:
             raise ValueError("query_text must not be empty")
         vector = _vector_literal(_embed([query])[0])
-        if args.get("apply_reranker"):
-            raise NotImplementedError("Reranking is not implemented")
+        apply_reranker = bool(args.get("apply_reranker", False))
         limit = max(1, min(int(args.get("top_n", 10)), 100))
         candidate_limit = max(limit, min(int(args.get("candidate_limit", limit * 4)), 500))
+        rerank_limit = max(limit, min(int(args.get("rerank_limit", candidate_limit)), candidate_limit))
         status = args.get("status", "active")
         source = args.get("source")
         max_chars = max(100, min(int(args.get("max_context_chars", 12000)), 100000))
@@ -1537,11 +1573,18 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
             include_graph = spec.name == "graph_augmented_search" or (spec.name == "hybrid_search" and args.get("include_graph", False))
             if include_graph:
                 graph_depth = max(1, min(int(args.get("graph_depth", 1)), 2))
+            entity_names = [str(value).strip().casefold() for value in args.get("entity_names", [])
+                            if str(value).strip()][:100]
+            max_entities = max(1, min(int(args.get("max_entities", 20)), 500))
                 cursor.execute(
-                    "WITH RECURSIVE seeds(name) AS ("
-                    " SELECT DISTINCT canonical_name FROM public.graph_entity_aliases "
-                    " WHERE tenant_id=%s::uuid AND (to_tsvector('english',alias) @@ websearch_to_tsquery('english',%s) "
-                    " OR to_tsvector('english',canonical_name) @@ websearch_to_tsquery('english',%s))"
+                "WITH RECURSIVE seeds(name) AS ("
+                " SELECT canonical_name FROM public.graph_entity_aliases "
+                " WHERE tenant_id=%s::uuid AND (to_tsvector('english',alias) @@ websearch_to_tsquery('english',%s) "
+                " OR to_tsvector('english',canonical_name) @@ websearch_to_tsquery('english',%s) "
+                " OR lower(alias)=ANY(%s::text[]) OR lower(canonical_name)=ANY(%s::text[])) "
+                " GROUP BY canonical_name "
+                " ORDER BY min(CASE WHEN lower(alias)=ANY(%s::text[]) OR lower(canonical_name)=ANY(%s::text[]) "
+                " THEN 0 ELSE 1 END),canonical_name LIMIT %s"
                     "), entities(name,depth) AS ("
                     " SELECT name,0 FROM seeds UNION "
                     " SELECT CASE WHEN a.subject=e.name THEN a.object ELSE a.subject END,e.depth+1 "
@@ -1555,7 +1598,8 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                     "AND a.evidence_start < length(c.content) AND a.evidence_end <= length(c.content) "
                     "AND substring(c.content FROM a.evidence_start+1 FOR a.evidence_end-a.evidence_start)=a.evidence "
                     "AND (%s IS NULL OR d.source=%s) AND (%s::jsonb IS NULL OR d.metadata @> %s::jsonb) LIMIT %s",
-                    (tenant, query, query, tenant, graph_depth, tenant, status, status, source, source,
+                (tenant, query, query, entity_names, entity_names, entity_names, entity_names, max_entities,
+                 tenant, graph_depth, tenant, status, status, source, source,
                      json.dumps(args.get("metadata")) if args.get("metadata") is not None else None,
                      json.dumps(args.get("metadata")) if args.get("metadata") is not None else None,
                      candidate_limit),
@@ -1577,6 +1621,8 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                 (vector, ordered_ids, tenant, status, status, ordered_ids),
             )
             rows = cursor.fetchall()
+        if apply_reranker:
+            rows = _rerank_by_bm25(query, rows[:rerank_limit], rerank_limit)
         results = []
         consumed = 0
         for row in rows[:limit]:
@@ -1590,9 +1636,11 @@ def _run_core(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
                             "content": content, "title": row[4], "source": row[5], "distance": float(row[6]),
                             "hybrid_score": fused_scores[row[0]]})
         result={"results": results}
+        if apply_reranker:
+            result["reranker"] = "bm25"
         if spec.name=="graph_augmented_search":
-            result["sources"]={"vector":len(vector_ids),"lexical":len(fts_ids),"graph":len(graph_ids)}
-            result["note"]="Graph expansion uses validated graph evidence matched from the query text; entity_names and max_entities are not used by this handler."
+            result["sources"]={"vector":len(vector_ids),"lexical":len(fts_ids),"graph":len(graph_ids),
+                               "entity_names_requested":len(entity_names),"max_entities":max_entities}
         return result
     if spec.name in {"full_text_search", "fuzzy_search"}:
         query=str(args.get("query", "")).strip()

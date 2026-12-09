@@ -20,6 +20,9 @@ OLLAMA_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
 DATABASE_URL = os.environ.get("RAG_DATABASE_URL")
 CHUNK_SIZE = 1_200
 CHUNK_OVERLAP = 200
+LARGE_SOURCE_THRESHOLD = 40_000
+LARGE_SOURCE_CHUNK_SIZE = 2_400
+LARGE_SOURCE_CHUNK_OVERLAP = 300
 EMBED_BATCH_SIZE = 8
 TEXT_EXTENSIONS = {".md", ".txt", ".csv", ".json", ".py", ".sql", ".yaml", ".yml"}
 EXCLUDED_DIRECTORIES = {".venv", "venv", ".git", "__pycache__", "node_modules", ".pytest_cache"}
@@ -65,7 +68,8 @@ def embed(texts: list[str]) -> list[list[float]]:
 
 def chunks(text: str) -> list[str]:
     text = text.strip()
-    return [text[start : start + CHUNK_SIZE] for start in range(0, len(text), CHUNK_SIZE - CHUNK_OVERLAP)]
+    size, overlap = (LARGE_SOURCE_CHUNK_SIZE, LARGE_SOURCE_CHUNK_OVERLAP) if len(text) >= LARGE_SOURCE_THRESHOLD else (CHUNK_SIZE, CHUNK_OVERLAP)
+    return [text[start : start + size] for start in range(0, len(text), size - overlap)]
 
 
 def vector_literal(vector: list[float]) -> str:

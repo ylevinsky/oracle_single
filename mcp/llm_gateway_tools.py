@@ -40,18 +40,23 @@ def llm_gateway_models(args: dict[str, Any]) -> dict[str, Any]:
     contains = args.get("contains")
     owned_by = args.get("owned_by")
     checks = args.get("check") or []
+    include_pricing = args.get("include_pricing", True)
     if contains is not None and not isinstance(contains, str):
         raise ValueError("contains must be a string")
     if owned_by is not None and not isinstance(owned_by, str):
         raise ValueError("owned_by must be a string")
     if not isinstance(checks, list) or any(not isinstance(item, str) for item in checks):
         raise ValueError("check must be an array of model identifiers")
+    if not isinstance(include_pricing, bool):
+        raise ValueError("include_pricing must be a boolean")
 
     models = []
+    available_ids: set[str] = set()
     for item in payload["data"]:
         if not isinstance(item, dict) or not isinstance(item.get("id"), str):
             continue
         model_id = item["id"]
+        available_ids.add(model_id)
         owner = item.get("owned_by")
         if contains and contains.casefold() not in model_id.casefold():
             continue
@@ -65,13 +70,21 @@ def llm_gateway_models(args: dict[str, Any]) -> dict[str, Any]:
             value = item.get(key)
             if isinstance(value, (str, int, float, bool)):
                 row[key] = value
+        if include_pricing:
+            pricing = item.get("pricing")
+            if isinstance(pricing, dict):
+                safe_pricing = {str(key)[:80]: value for key, value in pricing.items()
+                                if isinstance(value, (int, float)) and not isinstance(value, bool)}
+                if safe_pricing:
+                    row["pricing"] = safe_pricing
         models.append(row)
     models.sort(key=lambda row: row["id"].casefold())
-    checked = {name: any(row["id"] == name for row in models) for name in checks}
+    checked = {name: name in available_ids for name in checks}
     return {"available": True, "base_url": base_url, "count": len(models),
             "models": models[:1000], "truncated": len(models) > 1000,
             "checked": checked,
-            "pricing_included": False}
+            "pricing_requested": include_pricing,
+            "pricing_returned": any("pricing" in row for row in models)}
 
 
 def llm_gateway_probe_model(args: dict[str, Any]) -> dict[str, Any]:

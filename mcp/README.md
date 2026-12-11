@@ -372,3 +372,36 @@ Designated PostgreSQL constraint copying previews missing and conflicting defini
 Designated database table data copies can be previewed by selected table and row count, compare source/target column layouts, and require confirmation before transfer with a 1 GiB per-table bound.
 
 Designated database copying streams a custom pg_dump archive into pg_restore, defaults to a preview, validates the target mapping, and requires confirmation before replacing target objects.
+
+## SQL Server collector
+
+`mssql_mcp.py` is a standalone MCP collector for Microsoft SQL Server. It reads only
+fixed catalog and monitoring datasets through the `collector` views; it does not
+accept arbitrary SQL. The catalog layer covers instance/database metadata, schemas,
+tables, columns, views, procedures and parameters, indexes, foreign keys and other
+constraints, triggers, sequences, synonyms, user types, extended properties,
+principals, roles, permissions, files, partitions, dependencies, active requests,
+wait statistics, and index usage. Query Store settings and aggregated query runtime
+statistics are included as separate datasets.
+
+A SQL Server 2025 Developer container and one-shot bootstrap are defined in
+`mssql/compose.yaml`. The bootstrap explicitly enables Query Store in READ_WRITE
+mode, installs the views in `mssql/init/01_collector.sql`, and creates a least-
+privileged `mssql_collector` login. The development database includes a small
+`sample` schema for catalog smoke tests. The collector account has data-reader,
+view-definition, database-state, and server-state visibility grants; it is not
+`sysadmin` or `db_owner`.
+
+From `mcp/mssql`, copy `.env.example` to `.env`, replace both password placeholders
+with unique strong values, then run:
+
+```sh
+docker compose -f compose.yaml up -d --build
+```
+
+The SQL Server endpoint is `localhost:1433` by default. To run the stdio MCP server
+from the repository root, set `MSSQL_SERVER`, `MSSQL_PORT`, `MSSQL_DATABASE`,
+`MSSQL_USERNAME`, and `MSSQL_PASSWORD` in the MCP client's environment, then start
+`mssql_mcp.py` with the `myoracle_mcp` uv project and `mcp/requirements.txt`.
+Set `MSSQL_TLS_CA` to a trusted PEM CA bundle when connecting to a TLS-enabled
+remote SQL Server. The local `.env` file is ignored by Git.

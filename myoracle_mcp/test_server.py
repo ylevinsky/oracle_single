@@ -53,6 +53,18 @@ class _Database:
 
 
 class ServerTests(unittest.TestCase):
+    def test_performance_review_routes_saved_connection_with_read_only_defaults(self):
+        with mock.patch.object(server.performance_review, "run", return_value={"status": "complete"}) as run:
+            result = server.generate_saved_oracle_performance_review("example")
+        run.assert_called_once_with(server._connect_saved_oracle, "example", 10, 10, [], False, False, False)
+        self.assertEqual(result["status"], "complete")
+
+    def test_tuning_benchmark_never_uses_a_saved_connection(self):
+        with mock.patch.object(server.performance_lab, "run", return_value={"ok": True}), \
+                mock.patch.object(server, "_connect_saved_oracle") as connect:
+            self.assertTrue(server.benchmark_oracle_tuning_lab()["ok"])
+            connect.assert_not_called()
+
     def test_every_public_top_level_function_is_registered_as_a_tool(self):
         tree = ast.parse(Path(server.__file__).read_text(encoding="utf-8"))
         missing = []

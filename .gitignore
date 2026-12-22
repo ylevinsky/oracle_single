@@ -13,3 +13,4 @@ __pycache__/
 
 # Generated routine output (local only)
 report.md
+/performance_reports/

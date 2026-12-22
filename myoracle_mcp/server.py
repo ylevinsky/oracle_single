@@ -54,6 +54,8 @@ import scheduled_task_logon
 import site_backlog
 import rag_status
 import remote_permissions
+import performance_lab
+import performance_review
 
 
 def _ensure_windows_programdata() -> None:
@@ -6196,6 +6198,33 @@ def create_saved_readonly_user(
         _connect_saved_oracle,
         with_dictionary_access,
     )
+
+
+@mcp.tool()
+def generate_saved_oracle_performance_review(
+    connection_name: str,
+    sample_seconds: int = 10,
+    top_n: int = 10,
+    sql_ids: list[str] | None = None,
+    validate_rewrites: bool = False,
+    run_docker_lab: bool = False,
+    use_local_pair: bool = False,
+) -> dict:
+    """Write recommendations.md and queries.md for a saved Oracle target without using AWR/ASH.
+
+    Optional validation runs bounded read-only MGLSP NFF templates and aggregate profiles.
+    The optional benchmark uses a disposable Oracle Free container. With use_local_pair=true
+    it creates and removes a test schema on the existing local dbcare-oracle-pair primary.
+    No SQL text, credentials, client-provided scripts or target DDL are accepted.
+    """
+    return performance_review.run(_connect_saved_oracle, connection_name, sample_seconds,
+                                  top_n, sql_ids or [], validate_rewrites, run_docker_lab, use_local_pair)
+
+
+@mcp.tool()
+def benchmark_oracle_tuning_lab(use_local_pair: bool = False) -> dict:
+    """Benchmark generated ATE data in disposable Oracle Free or a temporary schema in the local Docker pair."""
+    return performance_lab.run(use_local_pair)
 
 
 if __name__ == "__main__":

@@ -105,6 +105,10 @@ in `C:\git\ORCL\oracle_connectivity_mcp\server.py`.
   into the local PostgreSQL RAG database. Never ingest files containing secrets.
 - `list_top_full_scan_queries`: ranks shared-pool SQL from non-Oracle-maintained
   parsing schemas whose plans contain `TABLE ACCESS FULL`.
+- `generate_saved_oracle_performance_review` creates [a read-only review](#oracle-performance-review)
+  with a query log, index trials and SQL rewrites for recognized workload patterns.
+- `benchmark_oracle_tuning_lab` runs the fixed synthetic ATE index and rewrite
+  cases on local Oracle Free without opening a saved connection.
 - `inspect_sql_index_context`: returns active plan predicates, object statistics,
   relevant column statistics, and existing indexes for a SQL ID.
 - `search_saved_oracle_source`: searches stored procedure, function, package,
@@ -260,3 +264,26 @@ uv run --project .\myoracle_mcp python -m compileall .\myoracle_mcp\server.py
 Codex registration is in the repository's `.codex/config.toml`. Restart Codex
 or open a new task in this trusted repository after installation so it discovers
 the `myoracle` tools.
+
+## Oracle performance review
+
+Call `generate_saved_oracle_performance_review` with a saved Oracle connection. For example, the following parameters enable the live ATE comparison and the isolated lab.
+
+```json
+{
+  "connection_name": "DBCARE_ORACLE_SPAIN_SYSTEM_READONLY",
+  "sample_seconds": 10,
+  "top_n": 10,
+  "sql_ids": [],
+  "validate_rewrites": true,
+  "run_docker_lab": true
+}
+```
+
+Both switches default to false. The result gives the paths to `performance_reports/<UTC-run>/recommendations.md` and `queries.md` under the repository, a statement count, candidate count, comparison results and limitations. Every run has its own folder. A partial response identifies failed checks. Treat the reports as internal operational data.
+
+- Use 1–60 sample seconds, 1–20 entries per ranking and up to 20 optional lowercase SQL IDs. The first 30 selected IDs receive interval counters. Snapshot deltas, current metrics, child cursors, application plan families, dictionary statistics, index keys, redo, storage, undo, PGA, alerts and jobs are separate evidence sources. No AWR or ASH access is used. A cache miss cannot establish historical absence.
+- The target transaction is read-only. Missing dictionary access can withhold recommendations. The generic index rule handles simple bind equalities on scanned tables with sufficient dictionary selectivity. ATE-specific rules handle the external attributes and blocked-serial lookups. Index DDL is guidance for a copy and is never applied on the target.
+- Live validation uses only fixed read-only statements. It profiles recognized ATE tables, runs a grouped space poll and compares two MGLSP NFF alternatives using up to three eligible cached input sets from the last 31 days. Four full fetches per set compare duplicate counts on one snapshot, subject to a 5,000-row result limit per fetch and a 35-second driver round-trip timeout. The client never executes SQL supplied by the user or copied from the cache. Rows and extracted values stay in memory. The original expensive application query is not rerun. Use this option during a suitable load window.
+- `run_docker_lab` runs the same `benchmark_oracle_tuning_lab` fixture after closing the target. It requires local Docker and an already cached official Oracle Free latest-lite or latest image. Budget up to 12 minutes for startup and 8 minutes for SQL plus cleanup. By default it uses the isolated Docker runner with no published ports and no production data. It compares full-fetch costs, reads, elapsed time and selected indexes, and checks for nulls, duplicates and a January boundary. The lab expects the continuous date variant to add a row in January. Results are synthetic and require testing on a representative copy before release.
+- For a prestarted test environment, set `use_local_pair=true` explicitly with `run_docker_lab=true`, or call `benchmark_oracle_tuning_lab(use_local_pair=true)`. This writes generated test data into a random, temporary, no-login schema on the healthy local Compose service `dbcare-oracle-pair/oracle-primary` only. It verifies container identity, caps the schema at 250 MiB and checks removal in a cleanup step. The pair shares resources with other lab clients. A failed cleanup identifies the owner for investigation. No automatic fallback changes which environment is used.
